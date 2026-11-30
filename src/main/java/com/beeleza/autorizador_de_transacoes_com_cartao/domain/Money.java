@@ -8,6 +8,10 @@ public record Money(long cents) implements Comparable<Money> {
         if (cents < 0) throw new DomainException("valor não pode ser negativo: " + cents);
     }
 
+    public static Money ofCents(long cents) {
+        return new Money(cents);
+    }
+
     public Money plus(Money other)  { return new Money(Math.addExact(cents, other.cents)); }
     public Money minus(Money other) { return new Money(Math.subtractExact(cents, other.cents)); }
 
