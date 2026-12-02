@@ -52,12 +52,14 @@ class OutboxMessageTest {
     })
     void mensagemPendenteFicaProntaQuandoOHorarioChega(long deslocamento, boolean esperado) {
         OutboxMessage msg = pendente();
+
         assertThat(msg.isDue(AGORA.plusSeconds(deslocamento))).isEqualTo(esperado);
     }
 
     @Test
     void mensagemEnviadaNuncaFicaPronta() {
         OutboxMessage msg = enviada();
+
         assertThat(msg.isDue(AGORA.plusSeconds(3600))).isFalse();
     }
 
@@ -93,7 +95,7 @@ class OutboxMessageTest {
         " 2,   20",
         " 8, 1280",
         " 9, 1800",
-        "30, 1800"
+        "64, 1800"
     })
     void falhaReagendaComBackoffExponencialLimitadoA30Minutos(int tentativas, long esperaEmSegundos) {
         OutboxMessage msg = comTentativas(tentativas);
@@ -219,6 +221,17 @@ class OutboxMessageTest {
     void tipoEObrigatorio() {
         assertThatThrownBy(() -> OutboxMessage.pending(TRANSACAO, null, AGORA))
             .isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void esperaContaAPartirDoMomentoDaFalha() {
+        OutboxMessage msg = comTentativas(0);
+        Instant momentoDaFalha = AGORA.plusSeconds(100);
+
+        msg.markFailed("timeout", momentoDaFalha);
+
+        assertThat(msg.nextAttemptAt())
+            .isEqualTo(momentoDaFalha.plusSeconds(5));
     }
 
     private static String textoCom(int tamanho) {
