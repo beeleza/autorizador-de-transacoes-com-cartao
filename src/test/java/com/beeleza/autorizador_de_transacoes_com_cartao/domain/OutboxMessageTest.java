@@ -85,4 +85,87 @@ class OutboxMessageTest {
         assertThat(msg.attempts()).isEqualTo(1);
         assertThat(msg.status()).isEqualTo(Status.SENT);
     }
+
+    @ParameterizedTest(name = "{0} tentativas -> {1}s de backoff")
+    @CsvSource({
+        " 0,    5",
+        " 1,   10",
+        " 2,   20",
+        " 8, 1280",
+        " 9, 1800",
+        "30, 1800"
+    })
+    void falhaReagendaComBackoffExponencialLimitadoA30Minutos(int tentativas, long esperaEmSegundos) {
+        OutboxMessage msg = comTentativas(tentativas);
+
+        msg.markFailed("timeout", AGORA);
+
+        assertSoftly(s -> {
+            s.assertThat(msg.status()).isEqualTo(Status.PENDING);
+            s.assertThat(msg.attempts()).isEqualTo(tentativas + 1);
+            s.assertThat(msg.lastError()).isEqualTo("timeout");
+            s.assertThat(msg.nextAttemptAt()).isEqualTo(AGORA.plusSeconds(esperaEmSegundos));
+        });
+    }
+
+    @ParameterizedTest(name = "erro com {0} caracteres -> salva {1}")
+    @CsvSource({
+        "   1,   1",
+        " 499, 499",
+        " 500, 500",
+        " 501, 500",
+        "2000, 500"
+    })
+    void erroLongoETruncadoEm500Caracteres(int tamanho, int esperado) {
+        OutboxMessage msg = pendente();
+        String erro = textoCom(tamanho);
+
+        msg.markFailed(erro, AGORA);
+
+        assertThat(msg.lastError())
+            .hasSize(esperado)
+            .isEqualTo(erro.substring(0, esperado));
+    }
+
+    @Test
+    void falhaSemMensagemDeErroDeixaLastErrorNulo() {
+        OutboxMessage msg = OutboxMessage.restore(1L, TRANSACAO, OutboxType.REVERSAL, Status.PENDING, 1, AGORA, "erro antigo");
+
+        msg.markFailed(null, AGORA);
+
+        assertThat(msg.lastError()).isNull();
+    }
+
+    @Test
+    void mensagemEnviadaNaoPodeFalhar() {
+        OutboxMessage msg = enviada();
+
+        assertThatThrownBy(() -> msg.markFailed("timeout", AGORA))
+            .isInstanceOf(DomainException.class)
+            .hasMessageContaining("já enviada");
+
+        assertSoftly(s -> {
+            s.assertThat(msg.attempts()).isEqualTo(1);
+            s.assertThat(msg.status()).isEqualTo(Status.SENT);
+            s.assertThat(msg.nextAttemptAt()).isEqualTo(AGORA);
+            s.assertThat(msg.lastError()).isNull();
+        });
+    }
+
+    @Test
+    void novaFalhaSubstituiOErro() {
+        OutboxMessage msg = OutboxMessage.restore(1L, TRANSACAO, OutboxType.REVERSAL, Status.PENDING, 1, AGORA, "erro antigo");
+
+        msg.markFailed("nova falha", AGORA);
+
+        assertSoftly(s -> {
+            s.assertThat(msg.attempts()).isEqualTo(2);
+            s.assertThat(msg.status()).isEqualTo(Status.PENDING);
+            s.assertThat(msg.lastError()).isEqualTo("nova falha");
+        });
+    }
+
+    private static String textoCom(int tamanho) {
+        return "0123456789".repeat(tamanho / 10 + 1).substring(0, tamanho);
+    }
 }
