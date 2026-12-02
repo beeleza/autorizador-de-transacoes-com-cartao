@@ -165,6 +165,62 @@ class OutboxMessageTest {
         });
     }
 
+    @Test
+    void mensagemQueFalhouSoFicaProntaDepoisDoBackoff() {
+        OutboxMessage msg = pendente();
+
+        msg.markFailed("timeout", AGORA);
+
+        assertSoftly(s -> {
+            s.assertThat(msg.isDue(AGORA)).as("logo após a falha").isFalse();
+            s.assertThat(msg.isDue(AGORA.plusSeconds(4))).as("1s antes do backoff").isFalse();
+            s.assertThat(msg.isDue(AGORA.plusSeconds(5))).as("quando o backoff termina").isTrue();
+        });
+    }
+
+    @Test
+    void envioComSucessoDepoisDeUmaFalha() {
+        OutboxMessage msg = pendente();
+        msg.markFailed("timeout", AGORA);
+
+        msg.markSent();
+
+        assertSoftly(s -> {
+            s.assertThat(msg.status()).isEqualTo(Status.SENT);
+            s.assertThat(msg.attempts()).isEqualTo(2);
+            s.assertThat(msg.lastError()).isNull();
+        });
+    }
+
+    @Test
+    void restorePreservaTodosOsCampos() {
+        Instant proximaTentativa = AGORA.plusSeconds(60);
+
+        OutboxMessage msg = OutboxMessage.restore(42L, TRANSACAO, OutboxType.STAND_IN_ADVICE, Status.SENT, 3, proximaTentativa, "timeout");
+
+        assertSoftly(s -> {
+            s.assertThat(msg.id()).isEqualTo(42L);
+            s.assertThat(msg.transactionId()).isEqualTo(TRANSACAO);
+            s.assertThat(msg.type()).isEqualTo(OutboxType.STAND_IN_ADVICE);
+            s.assertThat(msg.status()).isEqualTo(Status.SENT);
+            s.assertThat(msg.attempts()).isEqualTo(3);
+            s.assertThat(msg.nextAttemptAt()).isEqualTo(proximaTentativa);
+            s.assertThat(msg.lastError()).isEqualTo("timeout");
+        });
+    }
+
+    @Test
+    void transacaoEObrigatoria() {
+        assertThatThrownBy(() -> OutboxMessage.pending(null, OutboxType.REVERSAL, AGORA))
+            .isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void tipoEObrigatorio() {
+        assertThatThrownBy(() -> OutboxMessage.pending(TRANSACAO, null, AGORA))
+            .isInstanceOf(NullPointerException.class);
+    }
+
     private static String textoCom(int tamanho) {
         return "0123456789".repeat(tamanho / 10 + 1).substring(0, tamanho);
     }
