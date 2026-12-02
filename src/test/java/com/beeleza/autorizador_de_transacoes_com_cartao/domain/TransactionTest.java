@@ -1,0 +1,155 @@
+package com.beeleza.autorizador_de_transacoes_com_cartao.domain;
+
+import java.time.Instant;
+
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+class TransactionTest {
+
+    private static final Instant AGORA = Instant.parse("2026-12-01T12:00:00Z");
+    private static final String ID = "txn_1";
+    private static final Mcc MCC = new Mcc("5411");
+    private static final Money VALOR = Money.ofCents(10_000);
+    private static final String HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    private static final String CODIGO = "ABC123";
+
+    private static AuthorizationRequest requisicao() {
+        return new AuthorizationRequest("tok_123", "merchant_1", VALOR, "CHIP", 1, "idem-1", HASH);
+    }
+
+    private static Transaction autorizada() {
+        return Transaction.approve(ID, requisicao(), MCC, CODIGO, false, AGORA);
+    }
+
+    private static Transaction recusada() {
+        return Transaction.decline(ID, requisicao(), MCC, DeclineReason.CARD_EXPIRED, AGORA);
+    }
+
+    private static Transaction capturada() {
+        Transaction tx = autorizada();
+        tx.capture(VALOR, AGORA);
+        return tx;
+    }
+
+    @Nested
+    class Aprovacao {
+        
+        @Test
+        void copiaOsDadosDaRequisicao() {
+            Transaction tx = autorizada();
+
+            assertSoftly(s -> {
+                s.assertThat(tx.id()).isEqualTo(ID);
+                s.assertThat(tx.cardToken()).isEqualTo("tok_123");
+                s.assertThat(tx.merchantId()).isEqualTo("merchant_1");
+                s.assertThat(tx.mcc()).isEqualTo(MCC);
+                s.assertThat(tx.amount()).isEqualTo(VALOR);
+                s.assertThat(tx.entryMode()).isEqualTo("CHIP");
+                s.assertThat(tx.installments()).isEqualTo(1);
+                s.assertThat(tx.idempotencyKey()).isEqualTo("idem-1");
+                s.assertThat(tx.requestHash()).isEqualTo(HASH);
+                s.assertThat(tx.authorizationCode()).isEqualTo(CODIGO);
+                s.assertThat(tx.createdAt()).isEqualTo(AGORA);
+            });
+        }
+
+        @Test
+        void nasceAutorizadaESemMovimentacao() {
+            Transaction tx = autorizada();
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+                s.assertThat(tx.responseCode()).isEqualTo(ResponseCode.APPROVED);
+                s.assertThat(tx.isApproved()).isTrue();
+                s.assertThat(tx.declineReason()).isNull();
+                s.assertThat(tx.standIn()).isFalse();
+                s.assertThat(tx.capturedAmount()).isEqualTo(Money.ZERO);
+                s.assertThat(tx.refundedAmount()).isEqualTo(Money.ZERO);
+                s.assertThat(tx.capturedAt()).isNull();
+                s.assertThat(tx.nsu()).as("nsu só existe depois de persistir").isNull();
+            });
+        }
+
+        @Test
+        void registraEventoDeAutorizacao() {
+            Transaction tx = autorizada();
+
+            assertThat(tx.pendingEvents()).containsExactly(
+                new TransactionEvent(null, ID, TransactionEventType.AUTHORIZATION, VALOR, AGORA));
+        }
+
+        @Test
+        void aprovacaoNormalNaoAvisaOEmissor() {
+            Transaction tx = autorizada();
+
+            assertThat(tx.pendingOutbox()).isEmpty();
+        }
+
+        @Test
+        void aprovacaoEmStandInAvisaOEmissor() {
+            Transaction tx = Transaction.approve(ID, requisicao(), MCC, CODIGO, true, AGORA);
+
+            assertThat(tx.standIn()).isTrue();
+            assertThat(tx.pendingOutbox())
+                .singleElement()
+                .satisfies(msg -> {
+                    assertThat(msg.transactionId()).isEqualTo(ID);
+                    assertThat(msg.type()).isEqualTo(OutboxType.STAND_IN_ADVICE);
+                });
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"ABC123", "abcdef", "000000"})
+        void aceitaCodigoComSeisAlfanumericos(String codigo) {
+            Transaction tx = Transaction.approve(ID, requisicao(), MCC, codigo, false, AGORA);
+
+            assertThat(tx.authorizationCode()).isEqualTo(codigo);
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {"ABC12", "ABC1234", "ABC-12", "ABC 12", "ÁBC123"})
+        void recusaCodigoDeAutorizacaoInvalido(String codigo) {
+            assertThatThrownBy(() -> Transaction.approve(ID, requisicao(), MCC, codigo, false, AGORA))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("código de autorização");
+        }
+
+        @Test
+        void aceitaIdComExatamente32Caracteres() {
+            String id = "x".repeat(32);
+
+            assertThat(Transaction.approve(id, requisicao(), MCC, CODIGO, false, AGORA).id()).isEqualTo(id);
+        }
+
+        @Test
+        void recusaIdComMaisDe32Caracteres() {
+            assertThatThrownBy(() -> Transaction.approve("x".repeat(33), requisicao(), MCC, CODIGO, false, AGORA))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("id excede 32");
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {"   "})
+        void idEObrigatorio(String id) {
+            assertThatThrownBy(() -> Transaction.approve(id, requisicao(), MCC, CODIGO, false, AGORA))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("id é obrigatório");
+        }
+
+        @Test
+        void mccEObrigatorio() {
+            assertThatThrownBy(() -> Transaction.approve(ID, requisicao(), null, CODIGO, false, AGORA))
+                .isInstanceOf(NullPointerException.class);
+        }
+    }
+}
