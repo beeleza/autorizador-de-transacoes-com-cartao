@@ -9,6 +9,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -150,6 +151,77 @@ class TransactionTest {
         void mccEObrigatorio() {
             assertThatThrownBy(() -> Transaction.approve(ID, requisicao(), null, CODIGO, false, AGORA))
                 .isInstanceOf(NullPointerException.class);
+        }
+    }
+
+    @Nested
+    class Recusa {
+
+        @Test
+        void nasceRecusadaComOMotivoInformado() {
+            Transaction tx = recusada();
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
+                s.assertThat(tx.declineReason()).isEqualTo(DeclineReason.CARD_EXPIRED);
+                s.assertThat(tx.responseCode()).isEqualTo(ResponseCode.EXPIRED_CARD);
+                s.assertThat(tx.isApproved()).isFalse();
+                s.assertThat(tx.authorizationCode()).as("recusa não tem código de autorização").isNull();
+                s.assertThat(tx.standIn()).isFalse();
+                s.assertThat(tx.capturedAmount()).isEqualTo(Money.ZERO);
+            });
+        }
+
+        @Test
+        void copiaOsDadosDaRequisicao() {
+            Transaction tx = recusada();
+
+            assertSoftly(s -> {
+                s.assertThat(tx.id()).isEqualTo(ID);
+                s.assertThat(tx.amount()).isEqualTo(VALOR);
+                s.assertThat(tx.cardToken()).isEqualTo("tok_123");
+                s.assertThat(tx.requestHash()).isEqualTo(HASH);
+                s.assertThat(tx.createdAt()).isEqualTo(AGORA);
+            });
+        }
+
+        @Test
+        void registraEventoDeRecusaComOValorPedido() {
+            Transaction tx = recusada();
+
+            assertThat(tx.pendingEvents()).containsExactly(
+                new TransactionEvent(null, ID, TransactionEventType.DECLINE, VALOR, AGORA));
+        }
+
+        @Test
+        void naoAvisaOEmissor() {
+            assertThat(recusada().pendingOutbox()).isEmpty();
+        }
+
+        @ParameterizedTest
+        @EnumSource(DeclineReason.class)
+        void cadaMotivoGeraSeuCodigoDeResposta(DeclineReason motivo) {
+            Transaction tx = Transaction.decline(ID, requisicao(), MCC, motivo, AGORA);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.declineReason()).isEqualTo(motivo);
+                s.assertThat(tx.responseCode()).isEqualTo(motivo.responseCode());
+                s.assertThat(tx.isApproved()).isFalse();
+            });
+        }
+
+        @Test
+        void recusadaNuncaExpira() {
+            Transaction tx = recusada();
+
+            assertThat(tx.isExpirable(AGORA.plus(Transaction.AUTHORIZATION_TTL).plusSeconds(1))).isFalse();
+        }
+
+        @Test
+        void motivoEObrigatorio() {
+            assertThatThrownBy(() -> Transaction.decline(ID, requisicao(), MCC, null, AGORA))
+                .isInstanceOf(NullPointerException.class)
+                .hasMessage("reason");
         }
     }
 }
