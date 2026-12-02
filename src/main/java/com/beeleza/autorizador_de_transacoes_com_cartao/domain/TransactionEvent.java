@@ -6,9 +6,9 @@ import java.util.Objects;
 public record TransactionEvent(Long id, String transactionId, TransactionEventType type,
                                Money amount, Instant createdAt) {
     public TransactionEvent {
-        Objects.requireNonNull(transactionId);
-        Objects.requireNonNull(type);
-        Objects.requireNonNull(amount);
-        Objects.requireNonNull(createdAt);
+        Objects.requireNonNull(transactionId, "transactionId");
+        Objects.requireNonNull(type, "type");
+        Objects.requireNonNull(amount, "amount");
+        Objects.requireNonNull(createdAt, "createdAt");
     }
 }
