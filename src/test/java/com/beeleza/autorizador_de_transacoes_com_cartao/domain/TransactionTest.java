@@ -319,6 +319,26 @@ class TransactionTest {
             });
         }
 
+        @Test
+        void capturaAteOUltimoInstanteDoPrazo() {
+            Transaction tx = autorizada();
+
+            tx.capture(VALOR, PRAZO.minusMillis(1));
+
+            assertThat(tx.status()).isEqualTo(TransactionStatus.CAPTURED);
+        }
+
+        @Test
+        void recusaCapturaAPartirDoFimDoPrazo() {
+            Transaction tx = autorizada();
+
+            assertThatThrownBy(() -> tx.capture(VALOR, PRAZO))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("fora do prazo");
+
+            assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+        }
+
         @ParameterizedTest(name = "não captura transação {0}")
         @MethodSource("transacoesNaoCapturaveis")
         void naoCapturaTransacaoEmEstadoInvalido(Supplier<Transaction> cenario) {

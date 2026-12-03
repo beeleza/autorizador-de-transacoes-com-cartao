@@ -78,6 +78,8 @@ public class Transaction {
 
     public void capture(Money value, Instant now) {
         ensureCanTransitionTo(TransactionStatus.CAPTURED);   // 1º valida tudo...
+        if (isExpirable(now))
+            throw new DomainException("autorização fora do prazo de " + AUTHORIZATION_TTL.toDays() + " dias para captura");
         if (value.isZero()) throw new DomainException("valor de captura deve ser > 0");
         if (value.isGreaterThan(amount))
             throw new DomainException("captura " + value + " maior que o autorizado " + amount);
