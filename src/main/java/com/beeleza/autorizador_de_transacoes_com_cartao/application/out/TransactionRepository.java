@@ -1,10 +1,13 @@
 package com.beeleza.autorizador_de_transacoes_com_cartao.application.out;
 
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Transaction;
 
 public interface TransactionRepository {
     Optional<Transaction> findById(String id);
+    List<String> findExpirableIds(Instant limit);
     void save(Transaction transaction);
 }
