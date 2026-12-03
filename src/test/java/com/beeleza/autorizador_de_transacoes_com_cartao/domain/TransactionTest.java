@@ -350,4 +350,114 @@ class TransactionTest {
             );
         }
     }
+
+
+    @Nested
+    class Cancelamento {
+
+        @Test
+        void mudaStatusParaCanceladaSemCapturarNada() {
+            Transaction tx = autorizada();
+
+            tx.cancel(AGORA);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.CANCELLED);
+                s.assertThat(tx.capturedAmount()).isEqualTo(Money.ZERO);
+                s.assertThat(tx.capturedAt()).isNull();
+            });
+        }
+
+        @Test
+        void registraEventoDeCancelamentoComOValorAutorizado() {
+            Transaction tx = autorizada();
+            Instant depois = AGORA.plusSeconds(60);
+
+            tx.cancel(depois);
+
+            assertThat(tx.pendingEvents()).last().isEqualTo(
+                new TransactionEvent(null, ID, TransactionEventType.CANCELLATION, VALOR, depois));
+        }
+
+        @Test
+        void enfileiraEstornoParaOEmissor() {
+            Transaction tx = autorizada();
+            Instant depois = AGORA.plusSeconds(60);
+
+            tx.cancel(depois);
+
+            assertThat(tx.pendingOutbox())
+                .singleElement()
+                .satisfies(msg -> {
+                    assertThat(msg.transactionId()).isEqualTo(ID);
+                    assertThat(msg.type()).isEqualTo(OutboxType.REVERSAL);
+                    assertThat(msg.status()).isEqualTo(OutboxMessage.Status.PENDING);
+                    assertThat(msg.nextAttemptAt()).isEqualTo(depois);
+                });
+        }
+
+        @Test
+        void cancelarStandInMantemOAvisoEAcrescentaOEstorno() {
+            Transaction tx = Transaction.approve(ID, requisicao(), MCC, CODIGO, true, AGORA);
+
+            tx.cancel(AGORA);
+
+            assertThat(tx.pendingOutbox())
+                .extracting(OutboxMessage::type)
+                .containsExactly(OutboxType.STAND_IN_ADVICE, OutboxType.REVERSAL);
+        }
+
+        @ParameterizedTest(name = "não cancela transação {0}")
+        @MethodSource("transacoesNaoCancelaveis")
+        void naoCancelaTransacaoEmEstadoInvalido(Supplier<Transaction> cenario) {
+            Transaction tx = cenario.get();
+
+            assertThatThrownBy(() -> tx.cancel(AGORA))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("transição inválida");
+        }
+
+        static Stream<Named<Supplier<Transaction>>> transacoesNaoCancelaveis() {
+            return Stream.of(
+                named("recusada", TransactionTest::recusada),
+                named("capturada", TransactionTest::capturada),
+                named("cancelada", () -> {
+                    Transaction tx = autorizada();
+                    tx.cancel(AGORA);
+                    return tx;
+                }),
+                named("expirada", () -> {
+                    Transaction tx = autorizada();
+                    tx.expire(AGORA.plus(Transaction.AUTHORIZATION_TTL));
+                    return tx;
+                }),
+                named("parcialmente estornada", () -> {
+                    Transaction tx = capturada();
+                    tx.refund(Money.ofCents(4_000), AGORA);
+                    return tx;
+                }),
+                named("estornada", () -> {
+                    Transaction tx = capturada();
+                    tx.refund(VALOR, AGORA);
+                    return tx;
+                })
+            );
+        }
+
+        @Test
+        void falhaNaoAlteraOEstado() {
+            Transaction tx = capturada();
+
+            assertThatThrownBy(() -> tx.cancel(AGORA))
+                .isInstanceOf(DomainException.class);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.CAPTURED);
+                s.assertThat(tx.pendingEvents())
+                    .extracting(TransactionEvent::type)
+                    .containsExactly(TransactionEventType.AUTHORIZATION, TransactionEventType.CAPTURE);
+                s.assertThat(tx.pendingOutbox()).isEmpty();
+            });
+        }
+    }
 }
