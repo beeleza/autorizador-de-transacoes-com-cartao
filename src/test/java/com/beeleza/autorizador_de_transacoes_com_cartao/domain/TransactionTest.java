@@ -1,5 +1,6 @@
 package com.beeleza.autorizador_de_transacoes_com_cartao.domain;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -26,6 +27,8 @@ class TransactionTest {
     private static final Money VALOR = Money.ofCents(10_000);
     private static final String HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     private static final String CODIGO = "ABC123";
+
+    private static final Instant PRAZO = AGORA.plus(Duration.ofDays(7));
 
     private static AuthorizationRequest requisicao() {
         return new AuthorizationRequest("tok_123", "merchant_1", VALOR, "CHIP", 1, "idem-1", HASH);
@@ -460,6 +463,96 @@ class TransactionTest {
                     .containsExactly(TransactionEventType.AUTHORIZATION, TransactionEventType.CAPTURE);
                 s.assertThat(tx.pendingOutbox()).isEmpty();
             });
+        }
+    }
+
+    @Nested
+    class Expiracao {
+
+        @Test
+        void expiraExatamenteNoPrazo() {
+            Transaction tx = autorizada();
+
+            tx.expire(PRAZO);
+
+            assertThat(tx.status()).isEqualTo(TransactionStatus.EXPIRED);
+        }
+
+        @Test
+        void registraEventoDeExpiracao() {
+            Transaction tx = autorizada();
+
+            tx.expire(PRAZO);
+
+            assertThat(tx.pendingEvents()).last().isEqualTo(
+                new TransactionEvent(null, ID, TransactionEventType.EXPIRATION, VALOR, PRAZO));
+        }
+
+        @Test
+        void enfileiraReversaoParaOEmissor() {
+            Transaction tx = autorizada();
+
+            tx.expire(PRAZO);
+
+            assertThat(tx.pendingOutbox())
+                .singleElement()
+                .satisfies(msg -> {
+                    assertThat(msg.transactionId()).isEqualTo(ID);
+                    assertThat(msg.type()).isEqualTo(OutboxType.REVERSAL);
+                    assertThat(msg.status()).isEqualTo(OutboxMessage.Status.PENDING);
+                    assertThat(msg.nextAttemptAt()).isEqualTo(PRAZO);
+                });
+        }
+
+        @Test
+        void naoExpiraUmSegundoAntesDoPrazo() {
+            Transaction tx = autorizada();
+
+            assertThatThrownBy(() -> tx.expire(PRAZO.minusSeconds(1)))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("dentro do prazo");
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+                s.assertThat(tx.pendingEvents()).hasSize(1);
+                s.assertThat(tx.pendingOutbox()).isEmpty();
+            });
+        }
+
+        @ParameterizedTest(name = "não expira transação {0}")
+        @MethodSource("transacoesNaoExpiraveis")
+        void naoExpiraTransacaoEmEstadoInvalido(Supplier<Transaction> cenario) {
+            Transaction tx = cenario.get();
+
+            assertThatThrownBy(() -> tx.expire(PRAZO))
+                .isInstanceOf(DomainException.class);
+        }
+
+        static Stream<Named<Supplier<Transaction>>> transacoesNaoExpiraveis() {
+            return Stream.of(
+                named("recusada", TransactionTest::recusada),
+                named("capturada", TransactionTest::capturada),
+                named("cancelada", () -> {
+                    Transaction tx = autorizada();
+                    tx.cancel(AGORA);
+                    return tx;
+                }),
+                named("já expirada", () -> {
+                    Transaction tx = autorizada();
+                    tx.expire(PRAZO);
+                    return tx;
+                }),
+                named("parcialmente estornada", () -> {
+                    Transaction tx = capturada();
+                    tx.refund(Money.ofCents(4_000), AGORA);
+                    return tx;
+                }),
+                named("estornada", () -> {
+                    Transaction tx = capturada();
+                    tx.refund(VALOR, AGORA);
+                    return tx;
+                })
+            );
         }
     }
 }
