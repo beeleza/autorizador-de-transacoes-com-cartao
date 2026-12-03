@@ -555,4 +555,130 @@ class TransactionTest {
             );
         }
     }
+
+    @Nested
+    class Estorno {
+
+        @Test
+        void estornoTotalMudaStatusParaEstornada() {
+            Transaction tx = capturada();
+
+            tx.refund(VALOR, AGORA);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.REFUNDED);
+                s.assertThat(tx.refundedAmount()).isEqualTo(VALOR);
+            });
+        }
+
+        @Test
+        void estornosParciaisSeAcumulam() {
+            Transaction tx = capturada();
+
+            tx.refund(Money.ofCents(3_000), AGORA);
+            tx.refund(Money.ofCents(2_000), AGORA);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.refundedAmount()).isEqualTo(Money.ofCents(5_000));
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.PARTIALLY_REFUNDED);
+            });
+        }
+
+        @Test
+        void ultimoEstornoParcialCompletaOTotal() {
+            Transaction tx = capturada();
+
+            tx.refund(Money.ofCents(4_000), AGORA);
+            tx.refund(Money.ofCents(6_000), AGORA);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.refundedAmount()).isEqualTo(Money.ofCents(10_000));
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.REFUNDED);
+            });
+        }
+
+        @Test
+        void registraEventoComOValorDesteEstorno() {
+            Transaction tx = capturada();
+            Instant depois = AGORA.plusSeconds(60);
+
+            tx.refund(Money.ofCents(3_000), AGORA);
+            tx.refund(Money.ofCents(2_000), depois);
+
+            assertThat(tx.pendingEvents()).last().isEqualTo(
+                new TransactionEvent(null, ID, TransactionEventType.REFUND, Money.ofCents(2_000), depois)
+            );
+        }
+
+        @Test
+        void somaDosEstornosNaoPassaDoCapturado() {
+            Transaction tx = autorizada();
+            tx.capture(Money.ofCents(6_000), AGORA);
+            tx.refund(Money.ofCents(4_000), AGORA);
+
+            assertThatThrownBy(() -> tx.refund(Money.ofCents(2_001), AGORA))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("excede o capturado");
+
+            assertThat(tx.refundedAmount()).isEqualTo(Money.ofCents(4_000));
+        }
+
+        @ParameterizedTest
+        @ValueSource(longs = {0, 6_001})
+        void falhaNaoAlteraOEstado(long centavos) {
+            Transaction tx = autorizada();
+            tx.capture(Money.ofCents(6_000), AGORA);
+
+            assertThatThrownBy(() -> tx.refund(Money.ofCents(centavos), AGORA))
+                .isInstanceOf(DomainException.class);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.CAPTURED);
+                s.assertThat(tx.refundedAmount()).isEqualTo(Money.ZERO);
+                s.assertThat(tx.pendingEvents()).hasSize(2);
+            });
+        }
+
+        @Test
+        void estornoTotalDeCapturaParcialMudaStatusParaEstornada() {
+            Transaction tx = autorizada();
+            tx.capture(Money.ofCents(6_000), AGORA);
+
+            tx.refund(Money.ofCents(6_000), AGORA);
+
+            assertThat(tx.status()).isEqualTo(TransactionStatus.REFUNDED);
+        }
+
+        @ParameterizedTest(name = "não estorna transação {0}")
+        @MethodSource("transacoesNaoEstornaveis")
+        void naoEstornaTransacaoEmEstadoInvalido(Supplier<Transaction> cenario) {
+            Transaction tx = cenario.get();
+
+            assertThatThrownBy(() -> tx.refund(VALOR, AGORA))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("transição inválida");
+        }
+
+        static Stream<Named<Supplier<Transaction>>> transacoesNaoEstornaveis() {
+            return Stream.of(
+                named("autorizada", TransactionTest::autorizada),
+                named("recusada", TransactionTest::recusada),
+                named("cancelada", () -> {
+                    Transaction tx = autorizada();
+                    tx.cancel(AGORA);
+                    return tx;
+                }),
+                named("expirada", () -> {
+                    Transaction tx = autorizada();
+                    tx.expire(PRAZO);
+                    return tx;
+                }),
+                named("já estornada", () -> {
+                    Transaction tx = capturada();
+                    tx.refund(VALOR, AGORA);
+                    return tx;
+                })
+            );
+        }
+    }
 }
