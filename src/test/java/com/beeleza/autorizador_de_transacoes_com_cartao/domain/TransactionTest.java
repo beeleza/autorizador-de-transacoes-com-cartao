@@ -1,15 +1,20 @@
 package com.beeleza.autorizador_de_transacoes_com_cartao.domain;
 
 import java.time.Instant;
+import java.util.function.Supplier;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.SoftAssertions.assertSoftly;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Named.named;
 
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -222,6 +227,127 @@ class TransactionTest {
             assertThatThrownBy(() -> Transaction.decline(ID, requisicao(), MCC, null, AGORA))
                 .isInstanceOf(NullPointerException.class)
                 .hasMessage("reason");
+        }
+    }
+
+    @Nested
+    class Captura {
+
+        @Test
+        void capturaTotalMudaStatusEGuardaValorEData() {
+            Transaction tx = autorizada();
+            Instant depois = AGORA.plusSeconds(60);
+
+            tx.capture(VALOR, depois);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.CAPTURED);
+                s.assertThat(tx.capturedAmount()).isEqualTo(VALOR);
+                s.assertThat(tx.capturedAt()).isEqualTo(depois);
+            });
+        }
+
+        @Test
+        void registraEventoDeCapturaComOValorCapturado() {
+            Transaction tx = autorizada();
+            Money parcial = Money.ofCents(4_000);
+
+            tx.capture(parcial, AGORA);
+
+            assertThat(tx.pendingEvents()).last().isEqualTo(
+                new TransactionEvent(null, ID, TransactionEventType.CAPTURE, parcial, AGORA)
+            );
+        }
+
+        @Test
+        void recusaValorZero() {
+            Transaction tx = autorizada();
+
+            assertThatThrownBy(() -> tx.capture(Money.ZERO, AGORA))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("valor de captura");
+        }
+
+        @Test
+        void naoCapturaDuasVezes() {
+            Transaction tx = capturada();
+
+            assertThatThrownBy(() -> tx.capture(VALOR, AGORA))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("transição inválida");
+        }
+
+        @Test
+        void falhaNaoAlteraOEstado() {
+            Transaction tx = autorizada();
+
+            assertThatThrownBy(() -> tx.capture(Money.ofCents(10_001), AGORA))
+                .isInstanceOf(DomainException.class);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+                s.assertThat(tx.capturedAmount()).isEqualTo(Money.ZERO);
+                s.assertThat(tx.capturedAt()).isNull();
+                s.assertThat(tx.pendingEvents()).hasSize(1);
+            });
+        }
+
+        @Test
+        void recusaValorMaiorQueOAutorizado() {
+            Transaction tx = autorizada();
+
+            assertThatThrownBy(() -> tx.capture(Money.ofCents(10_001), AGORA))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("maior que o autorizado");
+        }
+
+        @Test
+        void aceitaCapturaParcial() {
+            Transaction tx = autorizada();
+            Money parcial = Money.ofCents(5_000);
+
+            tx.capture(parcial, AGORA);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.CAPTURED);
+                s.assertThat(tx.capturedAmount()).isEqualTo(parcial);
+            });
+        }
+
+        @ParameterizedTest(name = "não captura transação {0}")
+        @MethodSource("transacoesNaoCapturaveis")
+        void naoCapturaTransacaoEmEstadoInvalido(Supplier<Transaction> cenario) {
+            Transaction tx = cenario.get();
+
+            assertThatThrownBy(() -> tx.capture(VALOR, AGORA))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("transição inválida");
+        }
+
+        static Stream<Named<Supplier<Transaction>>> transacoesNaoCapturaveis() {
+            return Stream.of(
+                named("recusada", () -> recusada()),
+                named("cancelada", () -> {
+                    Transaction tx = autorizada();
+                    tx.cancel(AGORA);
+                    return tx;
+                }),
+                named("expirada", () -> {
+                    Transaction tx = autorizada();
+                    tx.expire(AGORA.plus(Transaction.AUTHORIZATION_TTL));
+                    return tx;
+                }),
+                named("parcialmente estornada", () -> {
+                    Transaction tx = capturada();
+                    tx.refund(Money.ofCents(4_000), AGORA);
+                    return tx;
+                }),
+                named("estornada", () -> {
+                    Transaction tx = capturada();
+                    tx.refund(VALOR, AGORA);
+                    return tx;
+                })
+            );
         }
     }
 }
