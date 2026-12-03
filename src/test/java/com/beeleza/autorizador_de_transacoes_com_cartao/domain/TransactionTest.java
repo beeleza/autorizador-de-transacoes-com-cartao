@@ -250,12 +250,13 @@ class TransactionTest {
         @Test
         void registraEventoDeCapturaComOValorCapturado() {
             Transaction tx = autorizada();
+            Instant depois = AGORA.plusSeconds(60);
             Money parcial = Money.ofCents(4_000);
 
-            tx.capture(parcial, AGORA);
+            tx.capture(parcial, depois);
 
             assertThat(tx.pendingEvents()).last().isEqualTo(
-                new TransactionEvent(null, ID, TransactionEventType.CAPTURE, parcial, AGORA)
+                new TransactionEvent(null, ID, TransactionEventType.CAPTURE, parcial, depois)
             );
         }
 
@@ -277,11 +278,12 @@ class TransactionTest {
                 .hasMessageContaining("transição inválida");
         }
 
-        @Test
-        void falhaNaoAlteraOEstado() {
+        @ParameterizedTest
+        @ValueSource(longs = {0, 10_001})
+        void falhaNaoAlteraOEstado(long centavos) {
             Transaction tx = autorizada();
 
-            assertThatThrownBy(() -> tx.capture(Money.ofCents(10_001), AGORA))
+            assertThatThrownBy(() -> tx.capture(Money.ofCents(centavos), AGORA))
                 .isInstanceOf(DomainException.class);
 
             assertSoftly(s -> {
