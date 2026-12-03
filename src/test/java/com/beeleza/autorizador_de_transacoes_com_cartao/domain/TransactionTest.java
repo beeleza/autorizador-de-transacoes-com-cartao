@@ -681,4 +681,34 @@ class TransactionTest {
             );
         }
     }
+
+    @Nested
+    class Consultas {
+
+        @Test
+        void reconheceMesmaRequisicao() {
+            assertThat(autorizada().sameRequestAs(HASH)).isTrue();
+        }
+
+        @Test
+        void naoReconheceRequisicaoDiferente() {
+            assertThat(autorizada().sameRequestAs("outro-hash")).isFalse();
+        }
+
+        @Test
+        void listaDeEventosNaoPodeSerAlterada() {
+            Transaction tx = autorizada();
+
+            assertThatThrownBy(() -> tx.pendingEvents().clear())
+                .isInstanceOf(UnsupportedOperationException.class);
+        }
+
+        @Test
+        void listaDeAvisosNaoPodeSerAlterada() {
+            Transaction tx = autorizada();
+
+            assertThatThrownBy(() -> tx.pendingOutbox().clear())
+                .isInstanceOf(UnsupportedOperationException.class);
+        }
+    }
 }
