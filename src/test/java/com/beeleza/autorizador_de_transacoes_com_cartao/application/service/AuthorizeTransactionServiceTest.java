@@ -1,0 +1,104 @@
+package com.beeleza.autorizador_de_transacoes_com_cartao.application.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.Optional;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.MerchantNotFoundException;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.AuthorizationRequest;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Mcc;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Merchant;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.MerchantStatus;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Money;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Transaction;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.TransactionStatus;
+
+@ExtendWith(MockitoExtension.class)
+class AuthorizeTransactionServiceTest {
+
+    private static final String LOJISTA_ID = "merchant_1";
+    private static final Mcc MCC = new Mcc("5411");
+    private static final Money VALOR = Money.ofCents(10_000);
+    private static final String HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    private static final Instant AGORA = Instant.parse("2026-12-01T12:00:00Z");
+    private static final AuthorizationRequest REQUISICAO =
+            new AuthorizationRequest("tok_123", LOJISTA_ID, VALOR, "CHIP", 1, "idem-1", HASH);
+
+    @Mock
+    private MerchantRepository merchantRepository;
+
+    @Mock
+    private IssuerGateway issuerGateway;
+
+    @Mock
+    private TransactionRepository transactionRepository;
+
+    private AuthorizeTransactionService service;
+
+    @BeforeEach
+    void setUp() {
+        service = new AuthorizeTransactionService(merchantRepository, transactionRepository,
+                Clock.fixed(AGORA, ZoneOffset.UTC), issuerGateway);
+    }
+
+    @Test
+    void salvaEDevolveATransacaoAutorizada() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(issuerGateway.authorize(REQUISICAO)).thenReturn("ABC123");
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.id()).hasSize(32);
+        assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+        assertThat(tx.authorizationCode()).isEqualTo("ABC123");
+        assertThat(tx.merchantId()).isEqualTo(LOJISTA_ID);
+        assertThat(tx.mcc()).isEqualTo(MCC);
+        assertThat(tx.amount()).isEqualTo(VALOR);
+        assertThat(tx.standIn()).isFalse();
+        assertThat(tx.createdAt()).isEqualTo(AGORA);
+        verify(transactionRepository).save(tx);
+    }
+
+    @Test
+    void geraUmIdDiferenteParaCadaAutorizacao() {
+        AuthorizationRequest outraRequisicao =
+                new AuthorizationRequest("tok_123", LOJISTA_ID, VALOR, "CHIP", 1, "idem-2", HASH);
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(issuerGateway.authorize(any())).thenReturn("ABC123");
+
+        Transaction primeira = service.execute(REQUISICAO);
+        Transaction segunda = service.execute(outraRequisicao);
+
+        assertThat(primeira.id()).isNotEqualTo(segunda.id());
+    }
+
+    @Test
+    void rejeitaLojistaInexistente() {
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.execute(REQUISICAO))
+            .isInstanceOf(MerchantNotFoundException.class)
+            .hasMessageContaining(LOJISTA_ID);
+
+        verifyNoInteractions(issuerGateway, transactionRepository);
+    }
+}
