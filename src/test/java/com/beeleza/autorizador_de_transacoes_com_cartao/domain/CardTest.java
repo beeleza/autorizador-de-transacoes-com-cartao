@@ -55,6 +55,30 @@ class CardTest {
     }
 
     @Test
+    void cartaoAtivoDentroDaValidadeNaoTemMotivoDeRecusa() {
+        assertThat(cartao(CardStatus.ACTIVE).declineReason(em("2026-12-15T12:00:00Z"))).isEmpty();
+    }
+
+    @ParameterizedTest(name = "{0} em {1} -> {2}")
+    @CsvSource({
+        "ACTIVE,    2027-01-15T12:00:00Z, CARD_EXPIRED",
+        "BLOCKED,   2026-12-15T12:00:00Z, CARD_BLOCKED",
+        "CANCELLED, 2026-12-15T12:00:00Z, CARD_CANCELLED"
+    })
+    void informaOMotivoDaRecusa(CardStatus status, String instante, DeclineReason motivo) {
+        assertThat(cartao(status).declineReason(em(instante))).contains(motivo);
+    }
+
+    @ParameterizedTest(name = "{0} e vencido -> {1}")
+    @CsvSource({
+        "BLOCKED,   CARD_BLOCKED",
+        "CANCELLED, CARD_CANCELLED"
+    })
+    void statusTemPrioridadeSobreOVencimento(CardStatus status, DeclineReason motivo) {
+        assertThat(cartao(status).declineReason(em("2027-01-15T12:00:00Z"))).contains(motivo);
+    }
+
+    @Test
     void bloqueiaCartaoAtivo() {
         Card card = cartao(CardStatus.ACTIVE);
 

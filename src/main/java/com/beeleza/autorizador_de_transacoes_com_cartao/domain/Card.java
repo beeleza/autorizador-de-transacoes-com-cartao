@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.Objects;
+import java.util.Optional;
 
 public class Card {
 
@@ -25,6 +26,14 @@ public class Card {
 
     public boolean isExpired(Clock clock) {
         return YearMonth.now(clock.withZone(BRT)).isAfter(expiry);
+    }
+
+    public Optional<DeclineReason> declineReason(Clock clock) {
+        return switch (status) {
+            case CANCELLED -> Optional.of(DeclineReason.CARD_CANCELLED);
+            case BLOCKED   -> Optional.of(DeclineReason.CARD_BLOCKED);
+            case ACTIVE    -> isExpired(clock) ? Optional.of(DeclineReason.CARD_EXPIRED) : Optional.empty();
+        };
     }
 
     public void block() {

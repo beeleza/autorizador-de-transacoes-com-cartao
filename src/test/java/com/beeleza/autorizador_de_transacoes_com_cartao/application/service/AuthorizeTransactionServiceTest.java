@@ -9,6 +9,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.util.Optional;
 
@@ -18,11 +19,14 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.CardRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.MerchantNotFoundException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.AuthorizationRequest;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Card;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.CardStatus;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.DeclineReason;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Mcc;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Merchant;
@@ -35,12 +39,15 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.domain.TransactionStatus
 class AuthorizeTransactionServiceTest {
 
     private static final String LOJISTA_ID = "merchant_1";
+    private static final String CARTAO_TOKEN = "tok_123";
+    private static final Card CARTAO =
+            new Card(CARTAO_TOKEN, YearMonth.of(2030, 12), "issuer_1", CardStatus.ACTIVE);
     private static final Mcc MCC = new Mcc("5411");
     private static final Money VALOR = Money.ofCents(10_000);
     private static final String HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     private static final Instant AGORA = Instant.parse("2026-12-01T12:00:00Z");
     private static final AuthorizationRequest REQUISICAO =
-            new AuthorizationRequest("tok_123", LOJISTA_ID, VALOR, "CHIP", 1, "idem-1", HASH);
+            new AuthorizationRequest(CARTAO_TOKEN, LOJISTA_ID, VALOR, "CHIP", 1, "idem-1", HASH);
 
     @Mock
     private MerchantRepository merchantRepository;
@@ -51,18 +58,22 @@ class AuthorizeTransactionServiceTest {
     @Mock
     private TransactionRepository transactionRepository;
 
+    @Mock
+    private CardRepository cardRepository;
+
     private AuthorizeTransactionService service;
 
     @BeforeEach
     void setUp() {
         service = new AuthorizeTransactionService(merchantRepository, transactionRepository,
-                Clock.fixed(AGORA, ZoneOffset.UTC), issuerGateway);
+                Clock.fixed(AGORA, ZoneOffset.UTC), issuerGateway, cardRepository);
     }
 
     @Test
     void salvaEDevolveATransacaoAutorizada() {
         Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
         when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
         when(issuerGateway.authorize(REQUISICAO)).thenReturn("ABC123");
 
         Transaction tx = service.execute(REQUISICAO);
@@ -81,9 +92,10 @@ class AuthorizeTransactionServiceTest {
     @Test
     void geraUmIdDiferenteParaCadaAutorizacao() {
         AuthorizationRequest outraRequisicao =
-                new AuthorizationRequest("tok_123", LOJISTA_ID, VALOR, "CHIP", 1, "idem-2", HASH);
+                new AuthorizationRequest(CARTAO_TOKEN, LOJISTA_ID, VALOR, "CHIP", 1, "idem-2", HASH);
         Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
         when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
         when(issuerGateway.authorize(any())).thenReturn("ABC123");
 
         Transaction primeira = service.execute(REQUISICAO);
@@ -101,6 +113,37 @@ class AuthorizeTransactionServiceTest {
 
         assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
         assertThat(tx.declineReason()).isEqualTo(DeclineReason.MERCHANT_INACTIVE);
+        assertThat(tx.authorizationCode()).isNull();
+        verify(transactionRepository).save(tx);
+        verifyNoInteractions(issuerGateway);
+    }
+
+    @Test
+    void recusaCartaoInexistenteSemChamarOEmissor() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.empty());
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
+        assertThat(tx.declineReason()).isEqualTo(DeclineReason.CARD_NOT_FOUND);
+        assertThat(tx.authorizationCode()).isNull();
+        verify(transactionRepository).save(tx);
+        verifyNoInteractions(issuerGateway);
+    }
+
+    @Test
+    void recusaCartaoBloqueadoSemChamarOEmissor() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        Card bloqueado = new Card(CARTAO_TOKEN, YearMonth.of(2030, 12), "issuer_1", CardStatus.BLOCKED);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(bloqueado));
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
+        assertThat(tx.declineReason()).isEqualTo(DeclineReason.CARD_BLOCKED);
         assertThat(tx.authorizationCode()).isNull();
         verify(transactionRepository).save(tx);
         verifyNoInteractions(issuerGateway);
