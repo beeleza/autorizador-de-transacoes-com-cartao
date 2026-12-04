@@ -8,6 +8,7 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.Authorize
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.CardRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerResponse;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerUnavailableException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MccRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
@@ -79,7 +80,13 @@ public class AuthorizeTransactionService implements AuthorizeTransactionUseCase 
             return decline(id, request, merchant, DeclineReason.MCC_LIMIT_EXCEEDED);
         }
 
-        IssuerResponse issuerResponse = issuerGateway.authorize(request);
+        IssuerResponse issuerResponse;
+        try {
+            issuerResponse = issuerGateway.authorize(request);
+        } catch (IssuerUnavailableException e) {
+            return decline(id, request, merchant, DeclineReason.ISSUER_UNAVAILABLE);
+        }
+
         if (!issuerResponse.isApproved()) {
             return decline(id, request, merchant, issuerResponse.declineReason());
         }

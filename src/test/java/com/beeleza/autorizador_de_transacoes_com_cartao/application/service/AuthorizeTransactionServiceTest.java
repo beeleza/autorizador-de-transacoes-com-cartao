@@ -23,6 +23,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.CardRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerResponse;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerUnavailableException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MccRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
@@ -213,6 +214,21 @@ class AuthorizeTransactionServiceTest {
 
         assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
         assertThat(tx.declineReason()).isEqualTo(DeclineReason.INSUFFICIENT_FUNDS);
+        assertThat(tx.authorizationCode()).isNull();
+        verify(transactionRepository).save(tx);
+    }
+
+    @Test
+    void recusaQuandoOEmissorNaoResponde() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
+        when(issuerGateway.authorize(REQUISICAO)).thenThrow(new IssuerUnavailableException("sem resposta"));
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
+        assertThat(tx.declineReason()).isEqualTo(DeclineReason.ISSUER_UNAVAILABLE);
         assertThat(tx.authorizationCode()).isNull();
         verify(transactionRepository).save(tx);
     }
