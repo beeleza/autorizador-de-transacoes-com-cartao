@@ -21,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.CardRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerResponse;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MccRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
@@ -79,7 +80,7 @@ class AuthorizeTransactionServiceTest {
         Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
         when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
         when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
-        when(issuerGateway.authorize(REQUISICAO)).thenReturn("ABC123");
+        when(issuerGateway.authorize(REQUISICAO)).thenReturn(IssuerResponse.approved("ABC123"));
 
         Transaction tx = service.execute(REQUISICAO);
 
@@ -101,7 +102,7 @@ class AuthorizeTransactionServiceTest {
         Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
         when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
         when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
-        when(issuerGateway.authorize(any())).thenReturn("ABC123");
+        when(issuerGateway.authorize(any())).thenReturn(IssuerResponse.approved("ABC123"));
 
         Transaction primeira = service.execute(REQUISICAO);
         Transaction segunda = service.execute(outraRequisicao);
@@ -176,7 +177,7 @@ class AuthorizeTransactionServiceTest {
         when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
         when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
         when(mccRepository.findByMcc(MCC)).thenReturn(Optional.of(new MccLimit(MCC, VALOR)));
-        when(issuerGateway.authorize(REQUISICAO)).thenReturn("ABC123");
+        when(issuerGateway.authorize(REQUISICAO)).thenReturn(IssuerResponse.approved("ABC123"));
 
         Transaction tx = service.execute(REQUISICAO);
 
@@ -190,11 +191,27 @@ class AuthorizeTransactionServiceTest {
         when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
         when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
         when(mccRepository.findByMcc(MCC)).thenReturn(Optional.empty());
-        when(issuerGateway.authorize(REQUISICAO)).thenReturn("ABC123");
+        when(issuerGateway.authorize(REQUISICAO)).thenReturn(IssuerResponse.approved("ABC123"));
 
         Transaction tx = service.execute(REQUISICAO);
 
         assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+        verify(transactionRepository).save(tx);
+    }
+
+    @Test
+    void recusaComOMotivoDevolvidoPeloEmissor() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
+        when(issuerGateway.authorize(REQUISICAO))
+            .thenReturn(IssuerResponse.declined(DeclineReason.INSUFFICIENT_FUNDS));
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
+        assertThat(tx.declineReason()).isEqualTo(DeclineReason.INSUFFICIENT_FUNDS);
+        assertThat(tx.authorizationCode()).isNull();
         verify(transactionRepository).save(tx);
     }
 

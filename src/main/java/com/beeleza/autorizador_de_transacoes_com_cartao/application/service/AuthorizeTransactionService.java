@@ -7,6 +7,7 @@ import java.util.UUID;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.AuthorizeTransactionUseCase;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.CardRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerResponse;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MccRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
@@ -66,9 +67,13 @@ public class AuthorizeTransactionService implements AuthorizeTransactionUseCase 
             return decline(id, request, merchant, DeclineReason.MCC_LIMIT_EXCEEDED);
         }
 
-        String authorizationCode = issuerGateway.authorize(request);
+        IssuerResponse issuerResponse = issuerGateway.authorize(request);
+        if (!issuerResponse.isApproved()) {
+            return decline(id, request, merchant, issuerResponse.declineReason());
+        }
 
-        Transaction tx = Transaction.approve(id, request, merchant.mcc(), authorizationCode, false, clock.instant());
+        Transaction tx = Transaction.approve(id, request, merchant.mcc(),
+            issuerResponse.authorizationCode(), false, clock.instant());
 
         transactionRepository.save(tx);
         return tx;
