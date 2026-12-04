@@ -21,6 +21,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.CardRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MccRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.MerchantNotFoundException;
@@ -29,6 +30,7 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Card;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.CardStatus;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.DeclineReason;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Mcc;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.MccLimit;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Merchant;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.MerchantStatus;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Money;
@@ -61,12 +63,15 @@ class AuthorizeTransactionServiceTest {
     @Mock
     private CardRepository cardRepository;
 
+    @Mock
+    private MccRepository mccRepository;
+
     private AuthorizeTransactionService service;
 
     @BeforeEach
     void setUp() {
         service = new AuthorizeTransactionService(merchantRepository, transactionRepository,
-                Clock.fixed(AGORA, ZoneOffset.UTC), issuerGateway, cardRepository);
+                Clock.fixed(AGORA, ZoneOffset.UTC), issuerGateway, cardRepository, mccRepository);
     }
 
     @Test
@@ -147,6 +152,50 @@ class AuthorizeTransactionServiceTest {
         assertThat(tx.authorizationCode()).isNull();
         verify(transactionRepository).save(tx);
         verifyNoInteractions(issuerGateway);
+    }
+
+    @Test
+    void recusaValorAcimaDoLimiteDoMccSemChamarOEmissor() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
+        when(mccRepository.findByMcc(MCC)).thenReturn(Optional.of(new MccLimit(MCC, Money.ofCents(9_999))));
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
+        assertThat(tx.declineReason()).isEqualTo(DeclineReason.MCC_LIMIT_EXCEEDED);
+        assertThat(tx.authorizationCode()).isNull();
+        verify(transactionRepository).save(tx);
+        verifyNoInteractions(issuerGateway);
+    }
+
+    @Test
+    void autorizaValorIgualAoLimiteDoMcc() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
+        when(mccRepository.findByMcc(MCC)).thenReturn(Optional.of(new MccLimit(MCC, VALOR)));
+        when(issuerGateway.authorize(REQUISICAO)).thenReturn("ABC123");
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+        verify(transactionRepository).save(tx);
+    }
+
+    @Test
+    void autorizaQuandoOMccNaoTemLimiteCadastrado() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
+        when(mccRepository.findByMcc(MCC)).thenReturn(Optional.empty());
+        when(issuerGateway.authorize(REQUISICAO)).thenReturn("ABC123");
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+        verify(transactionRepository).save(tx);
     }
 
     @Test

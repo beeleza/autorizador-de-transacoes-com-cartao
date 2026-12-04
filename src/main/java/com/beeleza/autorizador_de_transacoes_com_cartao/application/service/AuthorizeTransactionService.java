@@ -7,6 +7,7 @@ import java.util.UUID;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.AuthorizeTransactionUseCase;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.CardRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MccRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.MerchantNotFoundException;
@@ -21,17 +22,19 @@ public class AuthorizeTransactionService implements AuthorizeTransactionUseCase 
     private final MerchantRepository merchantRepository;
     private final TransactionRepository transactionRepository;
     private final CardRepository cardRepository;
+    private final MccRepository mccRepository;
     private final IssuerGateway issuerGateway;
     private final Clock clock;
 
     public AuthorizeTransactionService(MerchantRepository merchantRepository,
             TransactionRepository transactionRepository, Clock clock,
-            IssuerGateway issuerGateway, CardRepository cardRepository) {
+            IssuerGateway issuerGateway, CardRepository cardRepository, MccRepository mccRepository) {
         this.merchantRepository = merchantRepository;
         this.transactionRepository = transactionRepository;
         this.cardRepository = cardRepository;
         this.clock = clock;
         this.issuerGateway = issuerGateway;
+        this.mccRepository = mccRepository;
     }
 
     @Override
@@ -53,6 +56,14 @@ public class AuthorizeTransactionService implements AuthorizeTransactionUseCase 
         Optional<DeclineReason> cardDeclineReason = card.get().declineReason(clock);
         if (cardDeclineReason.isPresent()) {
             return decline(id, request, merchant, cardDeclineReason.get());
+        }
+
+        boolean allowed = mccRepository.findByMcc(merchant.mcc())
+            .map(limit -> limit.allows(request.amount()))
+            .orElse(true);
+
+        if (!allowed) {
+            return decline(id, request, merchant, DeclineReason.MCC_LIMIT_EXCEEDED);
         }
 
         String authorizationCode = issuerGateway.authorize(request);
