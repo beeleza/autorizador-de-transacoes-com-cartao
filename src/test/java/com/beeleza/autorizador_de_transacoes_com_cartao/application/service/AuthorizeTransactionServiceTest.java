@@ -23,6 +23,7 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.Merchant
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.MerchantNotFoundException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.AuthorizationRequest;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.DeclineReason;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Mcc;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Merchant;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.MerchantStatus;
@@ -89,6 +90,20 @@ class AuthorizeTransactionServiceTest {
         Transaction segunda = service.execute(outraRequisicao);
 
         assertThat(primeira.id()).isNotEqualTo(segunda.id());
+    }
+
+    @Test
+    void recusaLojistaInativoSemChamarOEmissor() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.INACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
+        assertThat(tx.declineReason()).isEqualTo(DeclineReason.MERCHANT_INACTIVE);
+        assertThat(tx.authorizationCode()).isNull();
+        verify(transactionRepository).save(tx);
+        verifyNoInteractions(issuerGateway);
     }
 
     @Test
