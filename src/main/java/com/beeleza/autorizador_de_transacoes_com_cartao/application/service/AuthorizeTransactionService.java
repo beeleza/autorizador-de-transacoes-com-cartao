@@ -11,6 +11,7 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerRe
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MccRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.IdempotencyConflictException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.MerchantNotFoundException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.AuthorizationRequest;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Card;
@@ -40,6 +41,17 @@ public class AuthorizeTransactionService implements AuthorizeTransactionUseCase 
 
     @Override
     public Transaction execute(AuthorizationRequest request) {
+        Optional<Transaction> existing  = transactionRepository
+            .findByMerchantIdAndIdempotencyKey(request.merchantId(), request.idempotencyKey());
+
+        if (existing.isPresent()) {
+            Transaction previous = existing.get();
+            if (previous.sameRequestAs(request.requestHash())) {
+                return previous;
+            }
+            throw new IdempotencyConflictException(request.idempotencyKey());
+        }
+
         Merchant merchant = merchantRepository.findById(request.merchantId())
             .orElseThrow(() -> new MerchantNotFoundException(request.merchantId()));
 

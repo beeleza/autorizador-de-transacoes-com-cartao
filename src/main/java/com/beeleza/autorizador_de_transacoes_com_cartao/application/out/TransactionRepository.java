@@ -10,4 +10,5 @@ public interface TransactionRepository {
     Optional<Transaction> findById(String id);
     List<String> findExpirableIds(Instant limit);
     void save(Transaction transaction);
+    Optional<Transaction> findByMerchantIdAndIdempotencyKey(String merchantId, String idempotencyKey);
 }

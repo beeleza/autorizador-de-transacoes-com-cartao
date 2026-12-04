@@ -3,6 +3,7 @@ package com.beeleza.autorizador_de_transacoes_com_cartao.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -25,6 +26,7 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerRe
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MccRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.IdempotencyConflictException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.MerchantNotFoundException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.AuthorizationRequest;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Card;
@@ -223,6 +225,36 @@ class AuthorizeTransactionServiceTest {
             .isInstanceOf(MerchantNotFoundException.class)
             .hasMessageContaining(LOJISTA_ID);
 
-        verifyNoInteractions(issuerGateway, transactionRepository);
+        verifyNoInteractions(issuerGateway);
+        verify(transactionRepository, never()).save(any());
+    }
+
+    @Test
+    void devolveATransacaoExistenteQuandoOPedidoERepetido() {
+        Transaction existente = Transaction.approve("a".repeat(32), REQUISICAO, MCC, "ABC123", false, AGORA);
+        when(transactionRepository.findByMerchantIdAndIdempotencyKey(LOJISTA_ID, "idem-1"))
+            .thenReturn(Optional.of(existente));
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx).isSameAs(existente);
+        verifyNoInteractions(issuerGateway);
+        verify(transactionRepository, never()).save(any());
+    }
+
+    @Test
+    void rejeitaChaveDeIdempotenciaUsadaComOutroConteudo() {
+        AuthorizationRequest outroPedido =
+                new AuthorizationRequest(CARTAO_TOKEN, LOJISTA_ID, VALOR, "CHIP", 1, "idem-1", "b".repeat(64));
+        Transaction existente = Transaction.approve("a".repeat(32), outroPedido, MCC, "ABC123", false, AGORA);
+        when(transactionRepository.findByMerchantIdAndIdempotencyKey(LOJISTA_ID, "idem-1"))
+            .thenReturn(Optional.of(existente));
+
+        assertThatThrownBy(() -> service.execute(REQUISICAO))
+            .isInstanceOf(IdempotencyConflictException.class)
+            .hasMessageContaining("idem-1");
+
+        verifyNoInteractions(issuerGateway);
+        verify(transactionRepository, never()).save(any());
     }
 }
