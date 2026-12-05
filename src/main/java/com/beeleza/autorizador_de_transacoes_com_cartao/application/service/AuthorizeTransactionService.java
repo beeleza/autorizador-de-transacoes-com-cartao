@@ -5,6 +5,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.AuthorizeTransactionUseCase;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.AuthorizationCodeGenerator;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.CardRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerResponse;
@@ -18,6 +19,7 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.domain.AuthorizationRequ
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Card;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.DeclineReason;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Merchant;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.StandInPolicy;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Transaction;
 
 public class AuthorizeTransactionService implements AuthorizeTransactionUseCase {
@@ -27,17 +29,23 @@ public class AuthorizeTransactionService implements AuthorizeTransactionUseCase 
     private final CardRepository cardRepository;
     private final MccRepository mccRepository;
     private final IssuerGateway issuerGateway;
+    private final StandInPolicy standInPolicy;
+    private final AuthorizationCodeGenerator authorizationCodeGenerator;
     private final Clock clock;
 
     public AuthorizeTransactionService(MerchantRepository merchantRepository,
             TransactionRepository transactionRepository, Clock clock,
-            IssuerGateway issuerGateway, CardRepository cardRepository, MccRepository mccRepository) {
+            IssuerGateway issuerGateway, CardRepository cardRepository,
+            MccRepository mccRepository, StandInPolicy standInPolicy,
+            AuthorizationCodeGenerator authorizationCodeGenerator) {
         this.merchantRepository = merchantRepository;
         this.transactionRepository = transactionRepository;
         this.cardRepository = cardRepository;
         this.clock = clock;
         this.issuerGateway = issuerGateway;
         this.mccRepository = mccRepository;
+        this.standInPolicy = standInPolicy;
+        this.authorizationCodeGenerator = authorizationCodeGenerator;
     }
 
     @Override
@@ -84,18 +92,25 @@ public class AuthorizeTransactionService implements AuthorizeTransactionUseCase 
         try {
             issuerResponse = issuerGateway.authorize(request);
         } catch (IssuerUnavailableException e) {
-            return decline(id, request, merchant, DeclineReason.ISSUER_UNAVAILABLE);
+            if (!standInPolicy.allows(request.amount())) {
+                return decline(id, request, merchant, DeclineReason.ISSUER_UNAVAILABLE);
+            }
+            return approve(id, request, merchant, authorizationCodeGenerator.generate(), true);
         }
 
         if (!issuerResponse.isApproved()) {
             return decline(id, request, merchant, issuerResponse.declineReason());
         }
 
-        Transaction tx = Transaction.approve(id, request, merchant.mcc(),
-            issuerResponse.authorizationCode(), false, clock.instant());
+        return approve(id, request, merchant, issuerResponse.authorizationCode(), false);
+    }
 
-        transactionRepository.save(tx);
-        return tx;
+    private Transaction approve(String id, AuthorizationRequest request, Merchant merchant,
+            String authorizationCode, boolean standIn) {
+        Transaction approved = Transaction.approve(id, request, merchant.mcc(),
+            authorizationCode, standIn, clock.instant());
+        transactionRepository.save(approved);
+        return approved;
     }
 
     private Transaction decline(String id, AuthorizationRequest request, Merchant merchant, DeclineReason reason) {

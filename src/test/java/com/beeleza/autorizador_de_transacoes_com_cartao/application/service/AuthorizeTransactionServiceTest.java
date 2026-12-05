@@ -20,6 +20,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.AuthorizationCodeGenerator;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.CardRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerResponse;
@@ -38,6 +39,9 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.domain.MccLimit;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Merchant;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.MerchantStatus;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Money;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.OutboxMessage;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.OutboxType;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.StandInPolicy;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Transaction;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.TransactionStatus;
 
@@ -70,12 +74,18 @@ class AuthorizeTransactionServiceTest {
     @Mock
     private MccRepository mccRepository;
 
+    @Mock
+    private AuthorizationCodeGenerator codeGenerator;
+
+    private static final StandInPolicy STAND_IN = new StandInPolicy(Money.ofCents(5_000));
+
     private AuthorizeTransactionService service;
 
     @BeforeEach
     void setUp() {
         service = new AuthorizeTransactionService(merchantRepository, transactionRepository,
-                Clock.fixed(AGORA, ZoneOffset.UTC), issuerGateway, cardRepository, mccRepository);
+                Clock.fixed(AGORA, ZoneOffset.UTC), issuerGateway, cardRepository, mccRepository,
+                STAND_IN, codeGenerator);
     }
 
     @Test
@@ -219,7 +229,7 @@ class AuthorizeTransactionServiceTest {
     }
 
     @Test
-    void recusaQuandoOEmissorNaoResponde() {
+    void recusaQuandoOEmissorNaoRespondeEOValorPassaDoLimiteDeStandIn() {
         Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
         when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
         when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
@@ -231,6 +241,43 @@ class AuthorizeTransactionServiceTest {
         assertThat(tx.declineReason()).isEqualTo(DeclineReason.ISSUER_UNAVAILABLE);
         assertThat(tx.authorizationCode()).isNull();
         verify(transactionRepository).save(tx);
+    }
+
+    @Test
+    void aprovaEmStandInQuandoOEmissorNaoRespondeEOValorCabeNoLimite() {
+        AuthorizationRequest pequena = new AuthorizationRequest(
+                CARTAO_TOKEN, LOJISTA_ID, Money.ofCents(3_000), "CHIP", 1, "idem-2", HASH);
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
+        when(issuerGateway.authorize(pequena)).thenThrow(new IssuerUnavailableException("sem resposta"));
+        when(codeGenerator.generate()).thenReturn("SI0001");
+
+        Transaction tx = service.execute(pequena);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+        assertThat(tx.standIn()).isTrue();
+        assertThat(tx.authorizationCode()).isEqualTo("SI0001");
+        assertThat(tx.pendingOutbox())
+                .extracting(OutboxMessage::type)
+                .containsExactly(OutboxType.STAND_IN_ADVICE);
+        verify(transactionRepository).save(tx);
+    }
+
+    @Test
+    void aprovaEmStandInQuandoOValorEIgualAoLimite() {
+        AuthorizationRequest noLimite = new AuthorizationRequest(
+                CARTAO_TOKEN, LOJISTA_ID, Money.ofCents(5_000), "CHIP", 1, "idem-3", HASH);
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
+        when(issuerGateway.authorize(noLimite)).thenThrow(new IssuerUnavailableException("sem resposta"));
+        when(codeGenerator.generate()).thenReturn("SI0002");
+
+        Transaction tx = service.execute(noLimite);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+        assertThat(tx.standIn()).isTrue();
     }
 
     @Test
