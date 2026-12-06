@@ -1,1 +1,162 @@
 # Autorizador de transações com cartão
+
+Serviço responsável por autorizar, capturar, cancelar, expirar e estornar transações de cartão. O projeto modela o ciclo de vida completo de uma transação, desde o pedido de autorização feito pelo lojista até a liquidação ou o desfazimento, aplicando as regras de negócio no domínio e isolando a infraestrutura atrás de portas.
+
+## Stack
+
+- Java 21
+- Spring Boot 4.2
+- Spring Data JPA com MySQL 8.4
+- Flyway para versionamento do schema
+- Redis 7 como cache
+- Maven Wrapper
+- Docker Compose para a infraestrutura local
+
+## Arquitetura
+
+O código segue a arquitetura hexagonal, com três camadas:
+
+- `domain`: entidades, value objects e regras de negócio. Não depende de Spring nem de banco de dados.
+- `application/in`: portas de entrada, uma por caso de uso.
+- `application/out`: portas de saída, que descrevem o que a aplicação precisa do mundo externo, como repositórios, emissor e gerador de código de autorização.
+- `application/service`: implementação dos casos de uso, orquestrando domínio e portas de saída.
+
+```
+src/main/java/com/beeleza/autorizador_de_transacoes_com_cartao
+├── domain
+├── application
+│   ├── in
+│   ├── out
+│   └── service
+│       └── exception
+└── AutorizadorDeTransacoesComCartaoApplication.java
+```
+
+O relógio é injetado como `java.time.Clock` em todos os serviços, o que torna as regras dependentes de tempo determinísticas nos testes.
+
+## Casos de uso
+
+| Caso de uso | Descrição |
+|---|---|
+| Autorizar transação | Avalia o pedido do lojista e aprova ou recusa a transação |
+| Capturar transação | Confirma o valor autorizado, total ou parcialmente |
+| Cancelar transação | Desfaz uma autorização ainda não capturada |
+| Estornar transação | Devolve, total ou parcialmente, um valor já capturado |
+| Expirar transação | Expira uma autorização específica que passou do prazo |
+| Expirar autorizações | Varre e expira em lote todas as autorizações vencidas |
+
+## Fluxo de autorização
+
+As validações são executadas nesta ordem. A primeira que falhar encerra o fluxo com uma recusa registrada:
+
+1. **Idempotência**: um pedido com a mesma chave de idempotência e o mesmo conteúdo devolve a transação original. Mesma chave com conteúdo diferente gera conflito.
+2. **Lojista**: o lojista precisa existir e estar ativo.
+3. **Cartão**: o cartão precisa existir e não pode estar cancelado, bloqueado ou vencido.
+4. **Limite por MCC**: o valor não pode ultrapassar o limite configurado para o MCC do lojista.
+5. **Valor atípico**: com base nas últimas 20 compras aprovadas do cartão, um valor acima de três vezes a média é recusado por suspeita de fraude. A regra só é aplicada a partir de 5 compras no histórico.
+6. **Emissor**: o pedido é enviado ao emissor, que aprova ou recusa.
+7. **Stand-in**: se o emissor estiver indisponível, a transação é aprovada localmente desde que o valor esteja dentro do teto da política de stand-in. Nesse caso é gerado um código de autorização próprio e uma mensagem de advice é enfileirada para o emissor.
+
+## Ciclo de vida da transação
+
+| Status atual | Próximos status permitidos |
+|---|---|
+| AUTHORIZED | CAPTURED, CANCELLED, EXPIRED |
+| CAPTURED | PARTIALLY_REFUNDED, REFUNDED |
+| PARTIALLY_REFUNDED | PARTIALLY_REFUNDED, REFUNDED |
+| DECLINED, CANCELLED, EXPIRED, REFUNDED | Nenhum, são status finais |
+
+Regras principais:
+
+- Uma autorização é válida por 7 dias. Depois disso não pode mais ser capturada e passa a ser elegível para expiração.
+- O valor capturado deve ser maior que zero e não pode exceder o autorizado.
+- A soma dos estornos não pode exceder o valor capturado. Quando atinge o total, a transação passa para REFUNDED.
+- Toda mudança de estado gera um evento em `transaction_events`.
+
+## Códigos de resposta
+
+| Código | Significado | Motivos de recusa associados |
+|---|---|---|
+| 00 | Aprovada | |
+| 05 | Não autorizada | Cartão bloqueado, cartão cancelado |
+| 14 | Cartão inválido | Cartão inexistente |
+| 51 | Saldo insuficiente | Saldo insuficiente no emissor |
+| 54 | Cartão vencido | Cartão vencido |
+| 57 | Transação não permitida | Lojista inativo, limite do MCC excedido |
+| 59 | Suspeita de fraude | Valor atípico |
+| 91 | Emissor indisponível | Emissor fora do ar e valor acima do teto de stand-in |
+| 96 | Erro de sistema | |
+
+## Outbox
+
+Cancelamentos, expirações e aprovações em stand-in precisam ser comunicados ao emissor. Em vez de chamar o emissor dentro da mesma operação, a transação grava uma mensagem na tabela `issuer_outbox`, garantindo que o envio aconteça mesmo em caso de falha.
+
+- Tipos de mensagem: `REVERSAL` e `STAND_IN_ADVICE`.
+- Cada transação tem no máximo uma mensagem de cada tipo.
+- Em caso de falha no envio, a nova tentativa segue backoff exponencial começando em 5 segundos e limitado a 30 minutos.
+
+## Modelo de dados
+
+O schema é criado pelo Flyway a partir de `src/main/resources/db/migration` e contém as tabelas:
+
+- `cards`
+- `merchants`
+- `mcc_limits`
+- `transactions`
+- `transaction_events`
+- `issuer_outbox`
+
+O Hibernate roda com `ddl-auto: validate`, então qualquer alteração de schema deve ser feita por uma nova migration.
+
+## Como executar
+
+### Pré-requisitos
+
+- JDK 21
+- Docker e Docker Compose
+
+### Subir a infraestrutura
+
+```bash
+docker compose up -d
+```
+
+Isso inicia o MySQL na porta 3306 e o Redis na porta 6379.
+
+### Rodar a aplicação
+
+```bash
+./mvnw spring-boot:run
+```
+
+A aplicação sobe na porta 8080 e aplica as migrations automaticamente.
+
+### Variáveis de ambiente
+
+Todas possuem valor padrão para desenvolvimento local.
+
+| Variável | Padrão |
+|---|---|
+| `SERVER_PORT` | 8080 |
+| `DB_HOST` | localhost |
+| `DB_PORT` | 3306 |
+| `DB_NAME` | autorizador_transacoes |
+| `DB_USERNAME` | autorizador |
+| `DB_PASSWORD` | autorizador |
+| `REDIS_HOST` | localhost |
+| `REDIS_PORT` | 6379 |
+| `REDIS_PASSWORD` | definida no `application.yaml` |
+
+Em qualquer ambiente fora do local, defina senhas próprias para o banco e para o Redis.
+
+## Testes
+
+```bash
+./mvnw test
+```
+
+A suíte cobre as entidades e value objects do domínio e todos os casos de uso. Os testes de serviço usam dublês das portas de saída e um relógio fixo, sem depender de banco ou de rede.
+
+## Estado atual
+
+O domínio e a camada de aplicação estão implementados e testados. Os adaptadores de entrada, como a API HTTP, e os adaptadores de saída, como os repositórios JPA, o cliente do emissor e o publicador do outbox, ainda não foram implementados.
