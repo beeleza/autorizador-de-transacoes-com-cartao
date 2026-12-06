@@ -19,6 +19,7 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.domain.AuthorizationRequ
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Card;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.DeclineReason;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Merchant;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.PurchaseHistory;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.StandInPolicy;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Transaction;
 
@@ -86,6 +87,12 @@ public class AuthorizeTransactionService implements AuthorizeTransactionUseCase 
 
         if (!allowed) {
             return decline(id, request, merchant, DeclineReason.MCC_LIMIT_EXCEEDED);
+        }
+
+        PurchaseHistory history = new PurchaseHistory(transactionRepository
+            .findLastApprovedAmounts(request.cardToken(), PurchaseHistory.WINDOW));
+        if (history.isAtypical(request.amount())) {
+            return decline(id, request, merchant, DeclineReason.ATYPICAL_AMOUNT);
         }
 
         IssuerResponse issuerResponse;

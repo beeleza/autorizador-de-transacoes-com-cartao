@@ -3,6 +3,7 @@ package com.beeleza.autorizador_de_transacoes_com_cartao.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -12,6 +13,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -41,6 +43,7 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.domain.MerchantStatus;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Money;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.OutboxMessage;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.OutboxType;
+import com.beeleza.autorizador_de_transacoes_com_cartao.domain.PurchaseHistory;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.StandInPolicy;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Transaction;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.TransactionStatus;
@@ -182,6 +185,52 @@ class AuthorizeTransactionServiceTest {
         assertThat(tx.authorizationCode()).isNull();
         verify(transactionRepository).save(tx);
         verifyNoInteractions(issuerGateway);
+    }
+
+    @Test
+    void recusaValorAtipicoSemChamarOEmissor() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
+        // média R$ 30,00, limite R$ 90,00; a requisição é de R$ 100,00
+        when(transactionRepository.findLastApprovedAmounts(CARTAO_TOKEN, PurchaseHistory.WINDOW))
+            .thenReturn(Collections.nCopies(5, Money.ofCents(3_000)));
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
+        assertThat(tx.declineReason()).isEqualTo(DeclineReason.ATYPICAL_AMOUNT);
+        assertThat(tx.authorizationCode()).isNull();
+        verify(transactionRepository).save(tx);
+        verifyNoInteractions(issuerGateway);
+    }
+
+    @Test
+    void autorizaValorDentroDoHistoricoDoCartao() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
+        // média R$ 40,00, limite R$ 120,00
+        when(transactionRepository.findLastApprovedAmounts(CARTAO_TOKEN, PurchaseHistory.WINDOW))
+            .thenReturn(Collections.nCopies(5, Money.ofCents(4_000)));
+        when(issuerGateway.authorize(REQUISICAO)).thenReturn(IssuerResponse.approved("ABC123"));
+
+        Transaction tx = service.execute(REQUISICAO);
+
+        assertThat(tx.status()).isEqualTo(TransactionStatus.AUTHORIZED);
+        verify(transactionRepository).save(tx);
+    }
+
+    @Test
+    void naoConsultaHistoricoQuandoOLimiteDoMccJaRecusa() {
+        Merchant lojista = new Merchant(LOJISTA_ID, "Mercado", MCC, MerchantStatus.ACTIVE);
+        when(merchantRepository.findById(LOJISTA_ID)).thenReturn(Optional.of(lojista));
+        when(cardRepository.findById(CARTAO_TOKEN)).thenReturn(Optional.of(CARTAO));
+        when(mccRepository.findByMcc(MCC)).thenReturn(Optional.of(new MccLimit(MCC, Money.ofCents(9_999))));
+
+        service.execute(REQUISICAO);
+
+        verify(transactionRepository, never()).findLastApprovedAmounts(any(), anyInt());
     }
 
     @Test
