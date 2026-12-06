@@ -76,6 +76,32 @@ public class Transaction {
         return tx;
     }
 
+    /** Usado pelo repositório para reconstruir a partir do banco. Não gera eventos. */
+    public static Transaction restore(String id, Long nsu, String cardToken, String merchantId, Mcc mcc,
+                                      Money amount, String entryMode, int installments, String idempotencyKey,
+                                      String requestHash, TransactionStatus status, ResponseCode responseCode,
+                                      DeclineReason declineReason, String authorizationCode, boolean standIn,
+                                      Money capturedAmount, Money refundedAmount, Instant createdAt,
+                                      Instant capturedAt, long version) {
+        var req = new AuthorizationRequest(cardToken, merchantId, amount, entryMode,
+                installments, idempotencyKey, requestHash);
+        var tx = new Transaction(id, req, mcc, Objects.requireNonNull(status, "status"),
+                Objects.requireNonNull(responseCode, "responseCode"), declineReason,
+                authorizationCode, standIn, createdAt);
+        tx.nsu = nsu;
+        tx.capturedAmount = Objects.requireNonNull(capturedAmount, "capturedAmount");
+        tx.refundedAmount = Objects.requireNonNull(refundedAmount, "refundedAmount");
+        tx.capturedAt = capturedAt;
+        tx.version = version;
+        tx.checkAuthCodeInvariant();
+        return tx;
+    }
+
+    public void clearPending() {
+        newEvents.clear();
+        newOutbox.clear();
+    }
+
     public void capture(Money value, Instant now) {
         ensureCanTransitionTo(TransactionStatus.CAPTURED);   // 1º valida tudo...
         if (isExpirable(now))

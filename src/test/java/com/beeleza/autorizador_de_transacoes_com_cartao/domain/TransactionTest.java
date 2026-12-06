@@ -702,6 +702,194 @@ class TransactionTest {
         }
     }
 
+    private static Transaction restaurada(TransactionStatus status, ResponseCode codigoResposta,
+                                          DeclineReason motivo, String codigo) {
+        return Transaction.restore(ID, 42L, "tok_123", "merchant_1", MCC, VALOR, "CHIP", 1,
+                "idem-1", HASH, status, codigoResposta, motivo, codigo, false,
+                Money.ZERO, Money.ZERO, AGORA, null, 3L);
+    }
+
+    private static Transaction restauradaAutorizada() {
+        return restaurada(TransactionStatus.AUTHORIZED, ResponseCode.APPROVED, null, CODIGO);
+    }
+
+    @Nested
+    class Reconstrucao {
+
+        @Test
+        void restauraTodosOsCampos() {
+            Instant capturadaEm = AGORA.plusSeconds(60);
+            Transaction tx = Transaction.restore(ID, 42L, "tok_123", "merchant_1", MCC, VALOR, "CHIP", 3,
+                    "idem-1", HASH, TransactionStatus.PARTIALLY_REFUNDED, ResponseCode.APPROVED, null,
+                    CODIGO, true, Money.ofCents(8_000), Money.ofCents(2_000), AGORA, capturadaEm, 5L);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.id()).isEqualTo(ID);
+                s.assertThat(tx.nsu()).isEqualTo(42L);
+                s.assertThat(tx.cardToken()).isEqualTo("tok_123");
+                s.assertThat(tx.merchantId()).isEqualTo("merchant_1");
+                s.assertThat(tx.mcc()).isEqualTo(MCC);
+                s.assertThat(tx.amount()).isEqualTo(VALOR);
+                s.assertThat(tx.entryMode()).isEqualTo("CHIP");
+                s.assertThat(tx.installments()).isEqualTo(3);
+                s.assertThat(tx.idempotencyKey()).isEqualTo("idem-1");
+                s.assertThat(tx.requestHash()).isEqualTo(HASH);
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.PARTIALLY_REFUNDED);
+                s.assertThat(tx.responseCode()).isEqualTo(ResponseCode.APPROVED);
+                s.assertThat(tx.declineReason()).isNull();
+                s.assertThat(tx.authorizationCode()).isEqualTo(CODIGO);
+                s.assertThat(tx.standIn()).isTrue();
+                s.assertThat(tx.capturedAmount()).isEqualTo(Money.ofCents(8_000));
+                s.assertThat(tx.refundedAmount()).isEqualTo(Money.ofCents(2_000));
+                s.assertThat(tx.createdAt()).isEqualTo(AGORA);
+                s.assertThat(tx.capturedAt()).isEqualTo(capturadaEm);
+                s.assertThat(tx.version()).isEqualTo(5L);
+            });
+        }
+
+        @Test
+        void restauraRecusada() {
+            Transaction tx = restaurada(TransactionStatus.DECLINED,
+                    DeclineReason.CARD_EXPIRED.responseCode(), DeclineReason.CARD_EXPIRED, null);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
+                s.assertThat(tx.declineReason()).isEqualTo(DeclineReason.CARD_EXPIRED);
+                s.assertThat(tx.authorizationCode()).isNull();
+                s.assertThat(tx.isApproved()).isFalse();
+            });
+        }
+
+        @Test
+        void naoGeraEventosNemAvisos() {
+            Transaction tx = Transaction.restore(ID, 42L, "tok_123", "merchant_1", MCC, VALOR, "CHIP", 1,
+                    "idem-1", HASH, TransactionStatus.AUTHORIZED, ResponseCode.APPROVED, null, CODIGO,
+                    true, Money.ZERO, Money.ZERO, AGORA, null, 0L);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.pendingEvents()).isEmpty();
+                s.assertThat(tx.pendingOutbox()).as("stand-in restaurado não reenvia aviso").isEmpty();
+            });
+        }
+
+        @Test
+        void transacaoRestauradaContinuaOCicloDeVida() {
+            Transaction tx = restauradaAutorizada();
+
+            tx.capture(VALOR, AGORA);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.CAPTURED);
+                s.assertThat(tx.pendingEvents()).extracting(TransactionEvent::type)
+                        .containsExactly(TransactionEventType.CAPTURE);
+            });
+        }
+
+        @Test
+        void recusaAprovadaSemCodigoDeAutorizacao() {
+            assertThatThrownBy(() -> restaurada(TransactionStatus.AUTHORIZED, ResponseCode.APPROVED, null, null))
+                    .isInstanceOf(DomainException.class)
+                    .hasMessageContaining("inconsistência");
+        }
+
+        @Test
+        void recusaAprovadaComStatusRecusado() {
+            assertThatThrownBy(() -> restaurada(TransactionStatus.DECLINED, ResponseCode.APPROVED, null, CODIGO))
+                    .isInstanceOf(DomainException.class)
+                    .hasMessageContaining("inconsistência");
+        }
+
+        @Test
+        void recusaRecusadaComCodigoDeAutorizacao() {
+            assertThatThrownBy(() -> restaurada(TransactionStatus.DECLINED,
+                    DeclineReason.CARD_EXPIRED.responseCode(), DeclineReason.CARD_EXPIRED, CODIGO))
+                    .isInstanceOf(DomainException.class)
+                    .hasMessageContaining("inconsistência");
+        }
+
+        @Test
+        void recusaRecusadaComStatusDeAprovada() {
+            assertThatThrownBy(() -> restaurada(TransactionStatus.AUTHORIZED,
+                    DeclineReason.CARD_EXPIRED.responseCode(), DeclineReason.CARD_EXPIRED, null))
+                    .isInstanceOf(DomainException.class)
+                    .hasMessageContaining("inconsistência");
+        }
+
+        @Test
+        void statusEObrigatorio() {
+            assertThatThrownBy(() -> restaurada(null, ResponseCode.APPROVED, null, CODIGO))
+                    .isInstanceOf(NullPointerException.class);
+        }
+
+        @Test
+        void valoresMovimentadosSaoObrigatorios() {
+            assertThatThrownBy(() -> Transaction.restore(ID, 42L, "tok_123", "merchant_1", MCC, VALOR, "CHIP", 1,
+                    "idem-1", HASH, TransactionStatus.AUTHORIZED, ResponseCode.APPROVED, null, CODIGO,
+                    false, null, Money.ZERO, AGORA, null, 0L))
+                    .isInstanceOf(NullPointerException.class);
+        }
+
+        @Test
+        void validaOsDadosDaRequisicao() {
+            assertThatThrownBy(() -> Transaction.restore(ID, 42L, "tok_123", "merchant_1", MCC, VALOR, "CHIP", 1,
+                    "idem-1", "hash-invalido", TransactionStatus.AUTHORIZED, ResponseCode.APPROVED, null, CODIGO,
+                    false, Money.ZERO, Money.ZERO, AGORA, null, 0L))
+                    .isInstanceOf(DomainException.class);
+        }
+    }
+
+    @Nested
+    class LimpezaDePendencias {
+
+        @Test
+        void esvaziaEventosEAvisos() {
+            Transaction tx = Transaction.approve(ID, requisicao(), MCC, CODIGO, true, AGORA);
+
+            tx.clearPending();
+
+            assertSoftly(s -> {
+                s.assertThat(tx.pendingEvents()).isEmpty();
+                s.assertThat(tx.pendingOutbox()).isEmpty();
+            });
+        }
+
+        @Test
+        void naoAlteraOEstado() {
+            Transaction tx = capturada();
+
+            tx.clearPending();
+
+            assertSoftly(s -> {
+                s.assertThat(tx.status()).isEqualTo(TransactionStatus.CAPTURED);
+                s.assertThat(tx.capturedAmount()).isEqualTo(VALOR);
+            });
+        }
+
+        @Test
+        void novasOperacoesGeramSoOsNovosEventos() {
+            Transaction tx = autorizada();
+            tx.clearPending();
+
+            tx.cancel(AGORA);
+
+            assertSoftly(s -> {
+                s.assertThat(tx.pendingEvents()).extracting(TransactionEvent::type)
+                        .containsExactly(TransactionEventType.CANCELLATION);
+                s.assertThat(tx.pendingOutbox()).extracting(OutboxMessage::type)
+                        .containsExactly(OutboxType.REVERSAL);
+            });
+        }
+
+        @Test
+        void semPendenciasNaoFalha() {
+            Transaction tx = restauradaAutorizada();
+
+            tx.clearPending();
+
+            assertThat(tx.pendingEvents()).isEmpty();
+        }
+    }
+
     @Nested
     class Consultas {
 
