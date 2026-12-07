@@ -42,3 +42,7 @@ spring:
     redis:
       time-to-live: 10m
       cache-null-values: false
+
+authorizer:
+  stand-in:
+    max-amount-cents: ${STAND_IN_MAX_AMOUNT_CENTS:5000}

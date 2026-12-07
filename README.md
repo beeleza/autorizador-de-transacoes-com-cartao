@@ -146,6 +146,7 @@ Todas possuem valor padrão para desenvolvimento local.
 | `REDIS_HOST` | localhost |
 | `REDIS_PORT` | 6379 |
 | `REDIS_PASSWORD` | definida no `application.yaml` |
+| `STAND_IN_MAX_AMOUNT_CENTS` | 5000 (R$ 50,00) |
 
 Em qualquer ambiente fora do local, defina senhas próprias para o banco e para o Redis.
 
