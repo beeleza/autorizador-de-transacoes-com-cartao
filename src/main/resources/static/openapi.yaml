@@ -1,0 +1,456 @@
+openapi: 3.1.0
+info:
+  title: Autorizador de Transações com Cartão
+  version: 1.0.0
+  description: |
+    Autoriza compras com cartão e controla o ciclo de vida da transação: captura,
+    cancelamento e estorno.
+
+    Valores monetários trafegam em centavos, como inteiro, para evitar erro de arredondamento.
+    Erros seguem o formato Problem Details (RFC 9457), com um campo `code` estável.
+
+tags:
+  - name: Autorizações
+
+paths:
+  /v1/authorizations:
+    post:
+      tags: [Autorizações]
+      operationId: authorize
+      summary: Autoriza uma compra
+      description: |
+        Aprovada ou negada, a resposta é 200: o resultado está em `status` e `responseCode`.
+        A mesma requisição reenviada com a mesma `Idempotency-Key` devolve a resposta original,
+        sem nova autorização.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuthorizationRequest'
+      responses:
+        '200':
+          description: Decisão da autorização (aprovada ou negada)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+              examples:
+                aprovada:
+                  summary: Compra aprovada
+                  value:
+                    id: trx_8c1d77
+                    nsu: '000418'
+                    status: AUTHORIZED
+                    responseCode: '00'
+                    authorizationCode: A7K29Q
+                    amount: 15990
+                    standIn: false
+                    createdAt: '2026-11-26T13:05:12Z'
+                negada:
+                  summary: Compra negada pelo antifraude
+                  value:
+                    id: trx_8c1d78
+                    nsu: '000419'
+                    status: DECLINED
+                    responseCode: '59'
+                    declineReason: VELOCITY_RULE
+                    amount: 15990
+                    standIn: false
+                    createdAt: '2026-11-26T13:05:13Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /v1/authorizations/{id}:
+    get:
+      tags: [Autorizações]
+      operationId: getAuthorization
+      summary: Consulta uma transação e seu histórico
+      parameters:
+        - $ref: '#/components/parameters/TransactionId'
+      responses:
+        '200':
+          description: A transação e as operações feitas nela, em ordem
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionDetails'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /v1/authorizations/{id}/capture:
+    post:
+      tags: [Autorizações]
+      operationId: capture
+      summary: Captura total ou parcial
+      description: |
+        Só de transação autorizada, uma única vez, com valor igual ou menor que o autorizado.
+        A diferença volta para o limite do cliente.
+      parameters:
+        - $ref: '#/components/parameters/TransactionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AmountRequest'
+            example:
+              amount: 15000
+      responses:
+        '200':
+          description: Transação capturada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transaction'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /v1/authorizations/{id}/cancel:
+    post:
+      tags: [Autorizações]
+      operationId: cancel
+      summary: Cancela uma autorização não capturada
+      description: Só de transação autorizada e ainda não capturada. Libera o limite no emissor.
+      parameters:
+        - $ref: '#/components/parameters/TransactionId'
+      responses:
+        '200':
+          description: Transação cancelada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transaction'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /v1/authorizations/{id}/refunds:
+    post:
+      tags: [Autorizações]
+      operationId: refund
+      summary: Estorna total ou parcialmente
+      description: |
+        Só de transação capturada, em até 90 dias. A soma dos estornos nunca passa do valor
+        capturado; quando chega a ele, o status vira REFUNDED.
+      parameters:
+        - $ref: '#/components/parameters/TransactionId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AmountRequest'
+            example:
+              amount: 5000
+      responses:
+        '201':
+          description: Estorno registrado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transaction'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+components:
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Chave única por compra. Reenviar a mesma chave devolve a resposta original.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+      example: 7f3c9a1e-2b4d-4e8a-9c6f-1d2e3f4a5b6c
+
+    TransactionId:
+      name: id
+      in: path
+      required: true
+      description: Identificador da transação
+      schema:
+        type: string
+        maxLength: 32
+      example: trx_8c1d77
+
+  schemas:
+    AuthorizationRequest:
+      type: object
+      required: [cardToken, amount, currency, merchantId, mcc, entryMode, installments]
+      properties:
+        cardToken:
+          type: string
+          maxLength: 64
+          description: Token fictício que substitui o número do cartão
+          example: tok_4f9a2c
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 5000000
+          description: Valor em centavos, de R$ 0,01 a R$ 50.000,00
+          example: 15990
+        currency:
+          type: string
+          enum: [BRL]
+          example: BRL
+        merchantId:
+          type: string
+          maxLength: 32
+          example: mer_00123
+        mcc:
+          $ref: '#/components/schemas/Mcc'
+        entryMode:
+          type: string
+          maxLength: 16
+          description: Como o cartão foi lido
+          example: ECOMMERCE
+        installments:
+          type: integer
+          minimum: 1
+          maximum: 255
+          example: 1
+
+    AmountRequest:
+      type: object
+      required: [amount]
+      properties:
+        amount:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Valor em centavos
+
+    Authorization:
+      description: Resposta da autorização
+      type: object
+      required: [id, nsu, status, responseCode, amount, standIn, createdAt]
+      properties:
+        id:
+          type: string
+        nsu:
+          $ref: '#/components/schemas/Nsu'
+        status:
+          type: string
+          enum: [AUTHORIZED, DECLINED]
+        responseCode:
+          $ref: '#/components/schemas/ResponseCode'
+        authorizationCode:
+          $ref: '#/components/schemas/AuthorizationCode'
+        declineReason:
+          $ref: '#/components/schemas/DeclineReason'
+        amount:
+          type: integer
+          format: int64
+          description: Valor em centavos
+        standIn:
+          type: boolean
+          description: true quando o próprio autorizador aprovou porque o emissor estava fora
+        createdAt:
+          type: string
+          format: date-time
+
+    Transaction:
+      description: Transação depois de uma operação do ciclo de vida
+      type: object
+      required: [id, nsu, status, responseCode, amount, capturedAmount, refundedAmount, standIn, createdAt]
+      properties:
+        id:
+          type: string
+        nsu:
+          $ref: '#/components/schemas/Nsu'
+        status:
+          $ref: '#/components/schemas/TransactionStatus'
+        responseCode:
+          $ref: '#/components/schemas/ResponseCode'
+        authorizationCode:
+          $ref: '#/components/schemas/AuthorizationCode'
+        declineReason:
+          $ref: '#/components/schemas/DeclineReason'
+        amount:
+          type: integer
+          format: int64
+          description: Valor autorizado, em centavos
+        capturedAmount:
+          type: integer
+          format: int64
+          description: Valor capturado, em centavos
+        refundedAmount:
+          type: integer
+          format: int64
+          description: Soma dos estornos, em centavos
+        standIn:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        capturedAt:
+          type: [string, 'null']
+          format: date-time
+
+    TransactionDetails:
+      description: Transação com o histórico de operações
+      allOf:
+        - $ref: '#/components/schemas/Transaction'
+        - type: object
+          required: [events]
+          properties:
+            events:
+              type: array
+              items:
+                $ref: '#/components/schemas/TransactionEvent'
+
+    TransactionEvent:
+      type: object
+      required: [type, amount, createdAt]
+      properties:
+        type:
+          type: string
+          enum: [AUTHORIZATION, DECLINE, CAPTURE, CANCELLATION, REFUND, EXPIRATION]
+        amount:
+          type: integer
+          format: int64
+          description: Valor movimentado pela operação, em centavos
+        createdAt:
+          type: string
+          format: date-time
+
+    TransactionStatus:
+      type: string
+      enum: [AUTHORIZED, DECLINED, CAPTURED, CANCELLED, EXPIRED, PARTIALLY_REFUNDED, REFUNDED]
+
+    ResponseCode:
+      type: string
+      description: |
+        Código de resposta no padrão do campo 39 da ISO 8583.
+
+        | Código | Significado |
+        |---|---|
+        | 00 | Aprovada |
+        | 05 | Não autorizada, motivo genérico |
+        | 14 | Cartão inválido |
+        | 51 | Limite insuficiente |
+        | 54 | Cartão vencido |
+        | 57 | Transação não permitida para o cartão |
+        | 59 | Suspeita de fraude |
+        | 91 | Emissor indisponível |
+        | 96 | Erro no sistema |
+      enum: ['00', '05', '14', '51', '54', '57', '59', '91', '96']
+
+    DeclineReason:
+      type: string
+      description: Motivo da recusa. Só aparece quando o status é DECLINED.
+      example: VELOCITY_RULE
+
+    AuthorizationCode:
+      type: string
+      pattern: '^[A-Za-z0-9]{6}$'
+      description: Código de autorização. Só aparece quando a compra foi aprovada.
+      example: A7K29Q
+
+    Nsu:
+      type: string
+      pattern: '^[0-9]{6,}$'
+      description: Número sequencial único da transação, com pelo menos 6 dígitos
+      example: '000418'
+
+    Mcc:
+      type: string
+      pattern: '^[0-9]{4}$'
+      description: Merchant Category Code, o ramo do lojista
+      example: '5411'
+
+    Problem:
+      description: Erro no formato Problem Details (RFC 9457)
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        code:
+          type: string
+          description: Código estável para o cliente tratar
+          enum: [INVALID_REQUEST, TRANSACTION_NOT_FOUND, IDEMPOTENCY_CONFLICT, INVALID_STATE, INVALID_AMOUNT]
+        detail:
+          type: string
+
+  responses:
+    BadRequest:
+      description: Campo faltando ou inválido
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://autorizador.dev/errors/invalid-request
+            title: Requisição inválida
+            status: 400
+            code: INVALID_REQUEST
+            detail: cardToken é obrigatório
+
+    NotFound:
+      description: Transação não encontrada
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://autorizador.dev/errors/transaction-not-found
+            title: Transação não encontrada
+            status: 404
+            code: TRANSACTION_NOT_FOUND
+            detail: 'Transação não encontrada: trx_8c1d77'
+
+    Conflict:
+      description: Mesma Idempotency-Key com corpo diferente
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://autorizador.dev/errors/idempotency-conflict
+            title: Idempotency-Key já usada com outro corpo
+            status: 409
+            code: IDEMPOTENCY_CONFLICT
+            detail: A chave 7f3c9a1e-2b4d-4e8a-9c6f-1d2e3f4a5b6c já foi usada com outro conteúdo.
+
+    UnprocessableEntity:
+      description: Operação não permitida no estado atual, ou valor acima do permitido
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            estadoInvalido:
+              summary: Operação não permitida no estado atual
+              value:
+                type: https://autorizador.dev/errors/invalid-state
+                title: Transação não pode ser capturada
+                status: 422
+                code: INVALID_STATE
+                detail: A transação trx_8c1d77 está CANCELLED.
+            valorAcima:
+              summary: Valor acima do permitido
+              value:
+                type: https://autorizador.dev/errors/invalid-amount
+                title: Valor acima do permitido
+                status: 422
+                code: INVALID_AMOUNT
+                detail: O estorno de R$ 60,00 passa do valor ainda disponível, R$ 50,00.

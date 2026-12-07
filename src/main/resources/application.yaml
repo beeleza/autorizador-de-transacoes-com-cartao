@@ -43,6 +43,10 @@ spring:
       time-to-live: 10m
       cache-null-values: false
 
+springdoc:
+  swagger-ui:
+    url: /openapi.yaml
+
 authorizer:
   stand-in:
     max-amount-cents: ${STAND_IN_MAX_AMOUNT_CENTS:5000}
