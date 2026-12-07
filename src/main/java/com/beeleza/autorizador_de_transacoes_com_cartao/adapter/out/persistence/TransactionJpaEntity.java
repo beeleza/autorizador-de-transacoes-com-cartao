@@ -30,7 +30,10 @@ class TransactionJpaEntity {
 
     private String cardToken;
     private String merchantId;
+
+    @Column(columnDefinition = "char(4)")
     private String mcc;
+
     private long amount;
     private long capturedAmount;
     private long refundedAmount;
@@ -43,14 +46,19 @@ class TransactionJpaEntity {
     private TransactionStatus status;
 
     @Convert(converter = ResponseCodeConverter.class)
+    @Column(columnDefinition = "char(2)")
     private ResponseCode responseCode;
 
     @Enumerated(EnumType.STRING)
     private DeclineReason declineReason;
 
+    @Column(columnDefinition = "char(6)")
     private String authorizationCode;
+
     private boolean standIn;
     private String idempotencyKey;
+
+    @Column(columnDefinition = "char(64)")
     private String requestHash;
 
     @Version
