@@ -89,7 +89,7 @@ Regras principais:
 
 ## Outbox
 
-Cancelamentos, expirações e aprovações em stand-in precisam ser comunicados ao emissor. Em vez de chamar o emissor dentro da mesma operação, a transação grava uma mensagem na tabela `issuer_outbox`, garantindo que o envio aconteça mesmo em caso de falha.
+Cancelamentos, expirações, aprovações em stand-in e recusas por emissor indisponível precisam ser comunicados ao emissor. Em vez de chamar o emissor dentro da mesma operação, a transação grava uma mensagem na tabela `issuer_outbox`, garantindo que o envio aconteça mesmo em caso de falha.
 
 - Tipos de mensagem: `REVERSAL` e `STAND_IN_ADVICE`.
 - Cada transação tem no máximo uma mensagem de cada tipo.

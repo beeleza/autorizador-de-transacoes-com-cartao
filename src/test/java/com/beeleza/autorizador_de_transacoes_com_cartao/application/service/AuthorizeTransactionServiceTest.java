@@ -289,6 +289,9 @@ class AuthorizeTransactionServiceTest {
         assertThat(tx.status()).isEqualTo(TransactionStatus.DECLINED);
         assertThat(tx.declineReason()).isEqualTo(DeclineReason.ISSUER_UNAVAILABLE);
         assertThat(tx.authorizationCode()).isNull();
+        assertThat(tx.pendingOutbox())
+                .extracting(OutboxMessage::type)
+                .containsExactly(OutboxType.REVERSAL);
         verify(transactionRepository).save(tx);
     }
 

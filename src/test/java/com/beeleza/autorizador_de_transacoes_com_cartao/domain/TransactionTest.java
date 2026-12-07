@@ -206,6 +206,20 @@ class TransactionTest {
             assertThat(recusada().pendingOutbox()).isEmpty();
         }
 
+        @Test
+        void recusaPorEmissorIndisponivelPedeReversaoAoEmissor() {
+            Transaction tx = Transaction.decline(ID, requisicao(), MCC, DeclineReason.ISSUER_UNAVAILABLE, AGORA);
+
+            assertThat(tx.pendingOutbox())
+                .singleElement()
+                .satisfies(msg -> {
+                    assertThat(msg.transactionId()).isEqualTo(ID);
+                    assertThat(msg.type()).isEqualTo(OutboxType.REVERSAL);
+                    assertThat(msg.status()).isEqualTo(OutboxMessage.Status.PENDING);
+                    assertThat(msg.nextAttemptAt()).isEqualTo(AGORA);
+                });
+        }
+
         @ParameterizedTest
         @EnumSource(DeclineReason.class)
         void cadaMotivoGeraSeuCodigoDeResposta(DeclineReason motivo) {

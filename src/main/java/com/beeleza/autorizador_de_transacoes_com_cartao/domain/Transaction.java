@@ -73,6 +73,7 @@ public class Transaction {
         Transaction tx = new Transaction(id, req, mcc, TransactionStatus.DECLINED,
                 reason.responseCode(), reason, null, false, now);
         tx.record(TransactionEventType.DECLINE, req.amount(), now);
+        if (reason == DeclineReason.ISSUER_UNAVAILABLE) tx.enqueue(OutboxType.REVERSAL, now);
         return tx;
     }
 
