@@ -9,7 +9,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-permissions: 
+permissions:
   contents: read
 
 jobs:
@@ -17,12 +17,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: autorizador_transacoes
+          MYSQL_USER: autorizador
+          MYSQL_PASSWORD: autorizador
+          MYSQL_ROOT_PASSWORD: root
+          TZ: America/Sao_Paulo
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -u root -proot --silent"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=30s
+
+      # Service containers não aceitam "command", então o Redis do CI sobe sem senha.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=3s
+          --health-retries=5
+
     steps:
       - name: Baixa o código
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Instala o Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -30,10 +59,20 @@ jobs:
 
       - name: Compila e roda os testes
         run: ./mvnw -B verify
+        env:
+          DB_HOST: 127.0.0.1
+          DB_PORT: 3306
+          DB_NAME: autorizador_transacoes
+          DB_USERNAME: autorizador
+          DB_PASSWORD: autorizador
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: 6379
+          # Vazio sobrescreve o padrão "Senha123!" do application.yaml: o Redis do CI não tem senha.
+          REDIS_PASSWORD: ''
 
       - name: Guarda os relatórios de teste
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: relatorios-de-teste
           path: target/surefire-reports/
