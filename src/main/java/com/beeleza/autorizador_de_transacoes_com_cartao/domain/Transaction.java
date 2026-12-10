@@ -103,6 +103,11 @@ public class Transaction {
         newOutbox.clear();
     }
 
+    public void assignNsu(long nsu) {
+        if (this.nsu != null) throw new DomainException("nsu já atribuído: " + this.nsu);
+        this.nsu = nsu;
+    }
+
     public void capture(Money value, Instant now) {
         ensureCanTransitionTo(TransactionStatus.CAPTURED);   // 1º valida tudo...
         if (isExpirable(now))

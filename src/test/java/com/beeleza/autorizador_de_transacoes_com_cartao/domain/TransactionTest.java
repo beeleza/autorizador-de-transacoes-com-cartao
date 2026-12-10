@@ -933,4 +933,33 @@ class TransactionTest {
                 .isInstanceOf(UnsupportedOperationException.class);
         }
     }
+
+    @Nested
+    class Nsu {
+
+        @Test
+        void nasceSemNsu() {
+            assertThat(autorizada().nsu()).isNull();
+        }
+
+        @Test
+        void recebeONsuGeradoPeloBanco() {
+            Transaction tx = autorizada();
+
+            tx.assignNsu(418L);
+
+            assertThat(tx.nsu()).isEqualTo(418L);
+        }
+
+        @Test
+        void naoAceitaNsuDuasVezes() {
+            Transaction tx = autorizada();
+            tx.assignNsu(418L);
+
+            assertThatThrownBy(() -> tx.assignNsu(419L))
+                .isInstanceOf(DomainException.class)
+                .hasMessageContaining("nsu já atribuído");
+            assertThat(tx.nsu()).isEqualTo(418L);
+        }
+    }
 }

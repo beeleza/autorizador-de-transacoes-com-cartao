@@ -47,7 +47,10 @@ class TransactionPersistenceAdapter implements TransactionRepository {
     @Override
     @Transactional
     public void save(Transaction transaction) {
-        transactions.saveAndFlush(toEntity(transaction));
+        TransactionJpaEntity saved = transactions.saveAndFlush(toEntity(transaction));
+        if (transaction.nsu() == null) {
+            transaction.assignNsu(saved.nsu());
+        }
         events.saveAll(transaction.pendingEvents().stream()
                 .map(TransactionPersistenceAdapter::toEntity)
                 .toList());
