@@ -19,12 +19,13 @@ public class CaptureTransactionService implements CaptureTransactionUseCase {
     }
 
     @Override
-    public void execute(String transactionId, Money value) {
+    public Transaction execute(String transactionId, Money value) {
         Transaction tx = transactionRepository.findById(transactionId)
                 .orElseThrow(() -> new TransactionNotFoundException(transactionId));
 
         tx.capture(value, clock.instant());
 
         transactionRepository.save(tx);
+        return tx;
     }
 }

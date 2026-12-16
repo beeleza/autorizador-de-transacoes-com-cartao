@@ -2,6 +2,7 @@ package com.beeleza.autorizador_de_transacoes_com_cartao.adapter.in.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -24,9 +25,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.AuthorizeTransactionUseCase;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.CaptureTransactionUseCase;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.GetTransactionUseCase;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.IdempotencyConflictException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.MerchantNotFoundException;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.TransactionNotFoundException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.AuthorizationRequest;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.DeclineReason;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.DomainException;
@@ -62,6 +65,9 @@ class AuthorizationControllerTest {
 
     @MockitoBean
     private GetTransactionUseCase getTransactionUseCase;
+
+    @MockitoBean
+    private CaptureTransactionUseCase captureTransactionUseCase;
 
     private ResultActions autorizar(String body) throws Exception {
         return mvc.perform(post(URL)
@@ -236,6 +242,102 @@ class AuthorizationControllerTest {
                     .andExpect(status().isInternalServerError())
                     .andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
                     .andExpect(jsonPath("$.detail").doesNotExist());
+        }
+    }
+
+    @Nested
+    class Captura {
+
+        private static final String ID = "trx8c1d77";
+        private static final String URL_CAPTURA = URL + "/" + ID + "/capture";
+
+        private ResultActions capturar(String body) throws Exception {
+            return mvc.perform(post(URL_CAPTURA)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content(body));
+        }
+
+        private static Transaction capturada(long cents) {
+            Transaction tx = aprovada();
+            tx.capture(Money.ofCents(cents), AGORA.plusSeconds(3600));
+            return tx;
+        }
+
+        @Test
+        void capturaParcialDevolve200NoFormatoDoContrato() throws Exception {
+            when(captureTransactionUseCase.execute(eq(ID), eq(Money.ofCents(10000))))
+                    .thenReturn(capturada(10000));
+
+            capturar("{\"amount\": 10000}")
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.id").value(ID))
+                    .andExpect(jsonPath("$.nsu").value("000418"))
+                    .andExpect(jsonPath("$.status").value("CAPTURED"))
+                    .andExpect(jsonPath("$.responseCode").value("00"))
+                    .andExpect(jsonPath("$.authorizationCode").value("A7K29Q"))
+                    .andExpect(jsonPath("$.amount").value(15990))
+                    .andExpect(jsonPath("$.capturedAmount").value(10000))
+                    .andExpect(jsonPath("$.refundedAmount").value(0))
+                    .andExpect(jsonPath("$.standIn").value(false))
+                    .andExpect(jsonPath("$.createdAt").value("2026-12-01T12:00:00Z"))
+                    .andExpect(jsonPath("$.capturedAt").value("2026-12-01T13:00:00Z"))
+                    .andExpect(jsonPath("$.declineReason").doesNotExist());
+        }
+
+        @Test
+        void semAmountDevolve400() throws Exception {
+            capturar("{}")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
+                    .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("amount")));
+            verify(captureTransactionUseCase, never()).execute(any(), any());
+        }
+
+        @Test
+        void amountZeroDevolve400() throws Exception {
+            capturar("{\"amount\": 0}")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
+                    .andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("amount")));
+            verify(captureTransactionUseCase, never()).execute(any(), any());
+        }
+
+        @Test
+        void amountNegativoDevolve400() throws Exception {
+            capturar("{\"amount\": -1}")
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+            verify(captureTransactionUseCase, never()).execute(any(), any());
+        }
+
+        @Test
+        void semBodyDevolve400() throws Exception {
+            mvc.perform(post(URL_CAPTURA).contentType(MediaType.APPLICATION_JSON))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+            verify(captureTransactionUseCase, never()).execute(any(), any());
+        }
+
+        @Test
+        void transacaoInexistenteDevolve404() throws Exception {
+            doThrow(new TransactionNotFoundException(ID)).when(captureTransactionUseCase).execute(any(), any());
+
+            capturar("{\"amount\": 10000}")
+                    .andExpect(status().isNotFound())
+                    .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.code").value("TRANSACTION_NOT_FOUND"));
+        }
+
+        @Test
+        void regraDeDominioVioladaDevolve422() throws Exception {
+            doThrow(new DomainException("captura R$ 200,00 maior que o autorizado R$ 159,90"))
+                    .when(captureTransactionUseCase).execute(any(), any());
+
+            capturar("{\"amount\": 20000}")
+                    .andExpect(status().isUnprocessableContent())
+                    .andExpect(jsonPath("$.code").value("INVALID_STATE"))
+                    .andExpect(jsonPath("$.detail").value("captura R$ 200,00 maior que o autorizado R$ 159,90"));
         }
     }
 }

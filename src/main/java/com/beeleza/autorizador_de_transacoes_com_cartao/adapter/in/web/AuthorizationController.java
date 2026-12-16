@@ -1,6 +1,7 @@
 package com.beeleza.autorizador_de_transacoes_com_cartao.adapter.in.web;
 
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.AuthorizeTransactionUseCase;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.CaptureTransactionUseCase;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.GetTransactionUseCase;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Transaction;
 import jakarta.validation.Valid;
@@ -13,11 +14,14 @@ public class AuthorizationController {
 
     private final AuthorizeTransactionUseCase authorizeTransactionUseCase;
     private final GetTransactionUseCase getTransactionUseCase;
+    private final CaptureTransactionUseCase captureTransactionUseCase;
 
     public AuthorizationController(AuthorizeTransactionUseCase authorizeTransactionUseCase,
-                                   GetTransactionUseCase getTransactionUseCase) {
+                                   GetTransactionUseCase getTransactionUseCase,
+                                   CaptureTransactionUseCase captureTransactionUseCase) {
         this.authorizeTransactionUseCase = authorizeTransactionUseCase;
         this.getTransactionUseCase = getTransactionUseCase;
+        this.captureTransactionUseCase = captureTransactionUseCase;
     }
 
     @PostMapping
@@ -27,8 +31,15 @@ public class AuthorizationController {
         return AuthorizationResponseDto.fromDomain(transaction);
     }
 
-    @GetMapping("{id}")
+    @GetMapping("/{id}")
     public TransactionDetailsResponseDto getById(@PathVariable String id) {
         return TransactionDetailsResponseDto.fromDomain(getTransactionUseCase.execute(id));
+    }
+
+    @PostMapping("/{id}/capture")
+    public CaptureTransactionResponseDto capture(@PathVariable String id,
+                                                 @Valid @RequestBody CaptureTransactionRequestDto requestDto) {
+        Transaction transaction = captureTransactionUseCase.execute(id, requestDto.toDomain());
+        return CaptureTransactionResponseDto.fromDomain(transaction);
     }
 }
