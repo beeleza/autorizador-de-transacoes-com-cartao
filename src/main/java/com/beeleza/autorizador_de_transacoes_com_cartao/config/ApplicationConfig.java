@@ -2,27 +2,17 @@ package com.beeleza.autorizador_de_transacoes_com_cartao.config;
 
 import java.time.Clock;
 
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.*;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.AuthorizeTransactionUseCase;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.CancelTransactionUseCase;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.CaptureTransactionUseCase;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.ExpireAuthorizationUseCase;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.ExpireTransactionUseCase;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.RefundTransactionUseCase;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.AuthorizationCodeGenerator;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.CardRepository;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.IssuerGateway;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MccRepository;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.MerchantRepository;
-import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionRepository;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.AuthorizeTransactionService;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.CancelTransactionService;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.CaptureTransactionService;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.ExpireAuthorizationService;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.ExpireTransactionService;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.GetTransactionService;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.RefundTransactionService;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.Money;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.StandInPolicy;
@@ -73,5 +63,11 @@ class ApplicationConfig {
     ExpireAuthorizationUseCase expireAuthorizationUseCase(TransactionRepository transactionRepository,
             ExpireTransactionUseCase expireTransactionUseCase, Clock clock) {
         return new ExpireAuthorizationService(transactionRepository, expireTransactionUseCase, clock);
+    }
+
+    @Bean
+    GetTransactionUseCase getTransactionUseCase(TransactionRepository transactionRepository,
+                                                TransactionEventRepository transactionEventRepository) {
+        return new GetTransactionService(transactionRepository, transactionEventRepository);
     }
 }

@@ -24,6 +24,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.AuthorizeTransactionUseCase;
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.in.GetTransactionUseCase;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.IdempotencyConflictException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.application.service.exception.MerchantNotFoundException;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.AuthorizationRequest;
@@ -58,6 +59,9 @@ class AuthorizationControllerTest {
 
     @MockitoBean
     private AuthorizeTransactionUseCase useCase;
+
+    @MockitoBean
+    private GetTransactionUseCase getTransactionUseCase;
 
     private ResultActions autorizar(String body) throws Exception {
         return mvc.perform(post(URL)

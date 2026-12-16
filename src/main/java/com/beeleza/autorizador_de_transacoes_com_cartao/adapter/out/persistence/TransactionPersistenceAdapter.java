@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
+import com.beeleza.autorizador_de_transacoes_com_cartao.application.out.TransactionEventRepository;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -18,7 +19,7 @@ import com.beeleza.autorizador_de_transacoes_com_cartao.domain.TransactionEvent;
 import com.beeleza.autorizador_de_transacoes_com_cartao.domain.TransactionStatus;
 
 @Repository
-class TransactionPersistenceAdapter implements TransactionRepository {
+class TransactionPersistenceAdapter implements TransactionRepository, TransactionEventRepository {
 
     private final TransactionJpaRepository transactions;
     private final TransactionEventJpaRepository events;
@@ -75,6 +76,14 @@ class TransactionPersistenceAdapter implements TransactionRepository {
                 .toList();
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public List<TransactionEvent> findByTransactionId(String transactionId) {
+        return events.findByTransactionIdOrderByIdAsc(transactionId).stream()
+                .map(TransactionPersistenceAdapter::toDomain)
+                .toList();
+    }
+
     private static TransactionJpaEntity toEntity(Transaction tx) {
         // Sem NSU, a linha ainda não existe: versão nula faz o Spring Data tratar como INSERT.
         Long version = tx.nsu() == null ? null : tx.version();
@@ -101,5 +110,10 @@ class TransactionPersistenceAdapter implements TransactionRepository {
                 e.requestHash(), e.status(), e.responseCode(), e.declineReason(), e.authorizationCode(),
                 e.standIn(), Money.ofCents(e.capturedAmount()), Money.ofCents(e.refundedAmount()),
                 e.createdAt(), e.capturedAt(), e.version());
+    }
+
+    private static TransactionEvent toDomain(TransactionEventJpaEntity e) {
+        return new TransactionEvent(e.id(), e.transactionId(), e.type(),
+                Money.ofCents(e.amount()), e.createdAt());
     }
 }
